@@ -120,7 +120,11 @@ public class AppItem
 
     static string NameOf(string path, string exe)
     {
-        try { string d = FileVersionInfo.GetVersionInfo(path).FileDescription; return string.IsNullOrWhiteSpace(d) || d.Length > 40 ? exe : d.Trim(); }
+        try
+        {
+            string d = (FileVersionInfo.GetVersionInfo(path).FileDescription ?? "").Trim();
+            return d.Length == 0 || d.Length > 40 || d.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? exe : d; // Notepad calls itself Notepad.exe
+        }
         catch (Exception) { return exe; }
     }
 }

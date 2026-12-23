@@ -121,7 +121,7 @@ fn main_ui(mut a: Args) -> i32 {
     }
     match &result {
         Ok(()) => ui.end(true, ""),
-        Err(e) => ui.end(false, e),
+        Err(e) => ui.end(false, &ui.why(e)),
     }
     runner::exit_code(result)
 }

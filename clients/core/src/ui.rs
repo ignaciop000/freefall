@@ -71,6 +71,13 @@ pub struct Ui {
     shown: RefCell<Option<String>>,
     labels: Cell<usize>,
     said: Cell<usize>,
+    results: Cell<usize>,
+    /// The lines of the latest batch by command id, typed text as its length.
+    lines: RefCell<Vec<(String, String)>>,
+    /// The latest step that was refused or failed, and why.
+    problem: RefCell<Option<String>>,
+    /// The brain's latest error message.
+    error: RefCell<Option<String>>,
 }
 
 impl Ui {
@@ -82,6 +89,10 @@ impl Ui {
             shown: RefCell::new(None),
             labels: Cell::new(0),
             said: Cell::new(0),
+            results: Cell::new(0),
+            lines: RefCell::new(Vec::new()),
+            problem: RefCell::new(None),
+            error: RefCell::new(None),
         })
     }
 
@@ -122,6 +133,19 @@ impl Ui {
 
     pub fn log(&self, text: &str) {
         self.emit(json!({"ev": "log", "text": text}));
+    }
+
+    /// Why a run failed: its error, and what the brain and the last step that
+    /// went wrong said about it.
+    pub fn why(&self, error: &str) -> String {
+        let brain = self.error.borrow().clone();
+        // "Task stopped: ..." says all that "task stopped" does.
+        let mut parts = vec![brain.filter(|b| b != error).unwrap_or_else(|| error.to_string())];
+        if parts[0] != error && !error.eq_ignore_ascii_case("task stopped") {
+            parts.push(error.to_string());
+        }
+        parts.extend(self.problem.borrow().clone());
+        parts.join("\n")
     }
 
     pub fn end(&self, ok: bool, text: &str) {
@@ -173,6 +197,27 @@ impl Ui {
         c.expire_questions()?;
         for label in &c.labels[self.labels.replace(c.labels.len())..] {
             self.emit(json!({"ev": "status", "text": label}));
+        }
+        match event {
+            Some(BrainEvent::Commands(batch)) => {
+                let redacted = |cmd: &crate::protocol::WireCommand| (cmd.cmd_id.clone(), without_typed_text(&cmd.line));
+                *self.lines.borrow_mut() = batch.cmds.iter().map(redacted).collect();
+            }
+            Some(BrainEvent::Safety(s)) if s.outcome.as_deref() == Some("block") => {
+                let reason = without_typed_text(s.reason.as_deref().unwrap_or("no reason given"));
+                *self.problem.borrow_mut() = Some(format!("Freefall refused a step: {reason}"));
+            }
+            Some(BrainEvent::Error(e)) => *self.error.borrow_mut() = Some(without_typed_text(&e.message)),
+            _ => {}
+        }
+        for r in &c.results[self.results.replace(c.results.len())..] {
+            let Some(error) = &r.error else { continue };
+            let lines = self.lines.borrow();
+            let line = lines
+                .iter()
+                .find(|(id, _)| *id == r.cmd_id)
+                .map_or("a step", |(_, l)| l);
+            *self.problem.borrow_mut() = Some(format!("{line} did not work: {error}"));
         }
         if let Some(BrainEvent::Commands(batch)) = event {
             for cmd in &batch.cmds {
@@ -227,6 +272,19 @@ mod tests {
         for none in ["done", "done \"\"", "press return", "say \"done it\""] {
             assert_eq!(done_text(none), None, "{none}");
         }
+    }
+
+    #[test]
+    fn a_failed_run_says_why() {
+        let ui = Ui::new(Box::new(std::io::sink()), channel().1);
+        assert_eq!(ui.why("task stopped"), "task stopped", "nothing else is known");
+        *ui.error.borrow_mut() = Some("Your credit balance is too low".into());
+        assert_eq!(ui.why("task stopped"), "Your credit balance is too low");
+        *ui.problem.borrow_mut() = Some("press #2 did not work: element_disabled".into());
+        assert_eq!(
+            ui.why("timed out"),
+            "Your credit balance is too low\ntimed out\npress #2 did not work: element_disabled"
+        );
     }
 
     #[test]

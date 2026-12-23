@@ -434,6 +434,16 @@ pub struct TaskUpdated {
     pub title: String,
 }
 
+/// `computer.safety.finished`, as far as a client shows it: why a step was
+/// refused. `outcome` is allow, confirm or block; absent on a withdrawal.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct SafetyFinished {
+    #[serde(default)]
+    pub outcome: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
 /// A decoded brain event. Events this skeleton does not act on stay `Other`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BrainEvent {
@@ -445,6 +455,7 @@ pub enum BrainEvent {
     Error(ErrorEvent),
     AxQuery(AxQuery),
     TaskUpdated(TaskUpdated),
+    Safety(SafetyFinished),
     Other(String),
 }
 
@@ -473,6 +484,7 @@ impl BrainEvent {
             ev::ERROR => BrainEvent::Error(data(&env)?),
             ev::AX_QUERY => BrainEvent::AxQuery(data(&env)?),
             ev::TASK_UPDATED => BrainEvent::TaskUpdated(data(&env)?),
+            ev::SAFETY_FINISHED => BrainEvent::Safety(data(&env)?),
             other if BRAIN_TO_CLIENT.contains(&other) => BrainEvent::Other(other.to_string()),
             other => return Err(format!("unknown event {other}")),
         })
