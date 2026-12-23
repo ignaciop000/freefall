@@ -47,9 +47,11 @@ def _ignore_real_codex_install(monkeypatch):
 
 def make_windows_exe(path: Path, source: str) -> Path:
     """A real .exe that runs `source`: pip's script launcher, a shebang and a zip."""
-    launcher = pytest.importorskip("pip._vendor.distlib.scripts", reason="needs pip's script launcher").ScriptMaker(
-        None, None
-    )._get_launcher("t")
+    launcher = (
+        pytest.importorskip("pip._vendor.distlib.scripts", reason="needs pip's script launcher")
+        .ScriptMaker(None, None)
+        ._get_launcher("t")
+    )
     body = BytesIO()
     with zipfile.ZipFile(body, "w") as z:
         z.writestr("__main__.py", source)
