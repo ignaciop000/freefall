@@ -255,14 +255,16 @@ pub fn run_with_ui(
     if ui.is_some() {
         cfg.confirm = ConfirmPolicy::Ask;
     }
-    // Real input anywhere: asked on every run before anything is sent, never
-    // remembered, and separate from the consent to share the screen.
+    // Real input anywhere: asked before anything is sent, once on this
+    // computer, and separate from the consent to share the screen. The task
+    // itself is typed and started by the user in the window.
     if a.mode == Mode::Drive {
-        if !ui.is_some_and(Ui::drive_consent) {
+        if !ui.is_some_and(|ui| consent::drive(consent::drive_path(), || ui.drive_consent())) {
             return Err("nothing was sent: you did not allow the mouse and keyboard".into());
         }
         cfg.drive_consent = true;
-        output("drive: accepted for this task".into());
+        cfg.only_sensitive = true;
+        output("drive: accepted".into());
     }
     cfg.hide_password_managers = !a.show_password_managers;
     if let Some(name) = &a.private {

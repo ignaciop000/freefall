@@ -103,6 +103,7 @@ pub struct FakeAccessibility {
     /// Every tree read fails with this error while it is set (a timeout, a
     /// dead AT-SPI bus).
     pub fail: Rc<RefCell<Option<String>>>,
+    pub landing: Rc<RefCell<Vec<AxElement>>>,
     pub front: Rc<RefCell<Option<TargetBinding>>>,
 }
 
@@ -116,6 +117,9 @@ impl Accessibility for FakeAccessibility {
     }
     fn front(&self) -> Option<TargetBinding> {
         *self.front.borrow()
+    }
+    fn landing(&mut self, _at: Option<(f64, f64)>) -> (Option<String>, Vec<AxElement>) {
+        (Some("notepad".into()), self.landing.borrow().clone())
     }
     fn act(&mut self, _target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
         let name = element.title.clone().or(element.label.clone()).unwrap_or_default();
@@ -241,6 +245,8 @@ pub struct FakeHandles {
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
     pub ax_reads: Rc<RefCell<Vec<TargetBinding>>>,
     pub ax_fail: Rc<RefCell<Option<String>>>,
+    /// What every step lands on (`Accessibility::landing`).
+    pub landing: Rc<RefCell<Vec<AxElement>>>,
     /// The app in front (`Accessibility::front`).
     pub front: Rc<RefCell<Option<TargetBinding>>>,
     pub posted: Rc<RefCell<Vec<(Mode, PlannedEvent)>>>,
@@ -275,6 +281,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         tree: ax.tree.clone(),
         acted: ax.acted.clone(),
         ax_reads: ax.reads.clone(),
+        landing: ax.landing.clone(),
         front: ax.front.clone(),
         ax_fail: ax.fail.clone(),
         posted: input.posted.clone(),

@@ -190,6 +190,11 @@ pub struct SessionCreate {
     pub capabilities: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drive_consent: Option<bool>,
+    /// Ask only before sensitive steps, told by the name of what a step
+    /// lands on (`ax.query` with `at` or `focus`). Counts only with an owner
+    /// proof, in Drive mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only_sensitive: Option<bool>,
     /// macos, windows or linux; absent: the brain assumes its own OS.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
@@ -425,6 +430,12 @@ pub struct AxQuery {
     pub query_id: String,
     #[serde(default)]
     pub app: Option<String>,
+    /// Only what is under this point of the frame.
+    #[serde(default)]
+    pub at: Option<[i64; 2]>,
+    /// Only what has the keyboard focus.
+    #[serde(default)]
+    pub focus: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

@@ -2299,6 +2299,10 @@ def risk_answer(answers, name: str) -> Answer | None:
 
 
 class SafetyGate:
+    # Ask only before sensitive steps: set by a gate that looks up by name what
+    # each line lands on (server/dispatch.py WireGate).
+    only_sensitive = False
+
     def __init__(
         self,
         decider: Decider | None = None,
@@ -2442,7 +2446,7 @@ class SafetyGate:
             v = self.text_rules(text)
             if v is not None:
                 return v
-            if has_line_break(text):
+            if has_line_break(text) and not self.only_sensitive:
                 # Typing this presses Return mid-text in whatever app has focus.
                 return Verdict("confirm", "multiline text presses Return")
             mods = self.held_keys(held) & CHORD_MODIFIERS

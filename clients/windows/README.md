@@ -69,13 +69,16 @@ has focus: Windows does not pass input meant for an elevated window to a
 non-elevated process's hooks. Click a normal window first, or close the
 terminal running `freefall-windows`. The client says so before the first frame.
 
-Drive mode needs a yes before every task, which only the bar can ask for
-(`--ui`): in a terminal `freefall-windows` refuses `--mode drive` (TODO in
+Drive mode needs a yes once on this computer (`~/.freefall/client-drive-consent`;
+delete it to be asked again), which only the bar can ask for (`--ui`): in a terminal `freefall-windows` refuses `--mode drive` (TODO in
 `clients/core/src/runner.rs`). Without `--private` it works on the whole
 screen, with two more rules. It never clicks or types where the screenshots
 show nothing (the bar itself, a password manager): `hidden_window`. And it
-types unasked only when the app in front says its focus is not in a password
-field. The drive fixes above are tested with fakes on any OS and, on the
+asks before typing in a password field. It asks only before sensitive steps
+(`only_sensitive` in `session.create`, with the owner proof): right before a
+click, a text or a key, the brain asks for the name of what it lands on
+(`ax.query` with `at` or `focus`; role and names, never a value, and never sent
+to the model). The drive fixes above are tested with fakes on any OS and, on the
 Windows runner, by `tests/e2e_windows.rs`.
 
 The session sends `platform: "windows"` in `session.create`, so the brain plans
@@ -98,8 +101,12 @@ it. The microphone button opens Windows voice typing (Win+H).
 
 It works on the whole screen, in Drive mode on the main display: Freefall uses
 your mouse and keyboard in any window, and can read anything on that display. It
-asks before every task, and risky steps ask with Yes and No buttons; no answer
-in 60 seconds is a no. Esc twice stops it, except while a window running as
+asks once for the mouse and keyboard, then only before sensitive steps: pay, buy,
+send, publish, delete, sign in or type a password, close a window, Return in a
+chat, mail or console, or Return where the app does not say what has the focus.
+It goes by the names apps give their buttons: a click on a button with no name
+asks only when the task itself is about something sensitive. No answer in 60
+seconds is a no. Esc twice stops it, except while a window running as
 administrator has focus; so does moving the mouse while it acts. It can open
 apps from the Start menu, and folders (`open`), but no consoles. For a plan
 without clicks, or for one app only, use `freefall-windows` in a terminal.

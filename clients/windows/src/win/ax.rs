@@ -14,18 +14,19 @@
 //! password field.
 
 use freefall_client_core::backend::{Accessibility, AxAction};
-use freefall_client_core::privacy::{AxNode, TargetBinding};
+use freefall_client_core::privacy::{self, AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
+use windows::Win32::Foundation::POINT;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
     IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
-    IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree, UIA_AutomationIdPropertyId,
-    UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId,
-    UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsDialogPropertyId,
-    UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId,
-    UIA_NativeWindowHandlePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId,
-    UIA_TogglePatternId, UIA_ValuePatternId, UIA_WindowIsModalPropertyId,
+    IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Element, TreeScope_Subtree,
+    UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId,
+    UIA_ExpandCollapsePatternId, UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId, UIA_InvokePatternId,
+    UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId,
+    UIA_NamePropertyId, UIA_NativeWindowHandlePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId,
+    UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId, UIA_WindowIsModalPropertyId,
 };
 use windows::core::BSTR;
 
@@ -73,6 +74,8 @@ pub struct WinAx {
     background: bool,
     uia: IUIAutomation,
     cache: IUIAutomationCacheRequest,
+    /// The same properties of one element, without what is under it.
+    one: IUIAutomationCacheRequest,
     /// Live elements of the last read, indexed by `UiaElement::handle`.
     store: Vec<IUIAutomationElement>,
     last: Vec<UiaElement>,
@@ -96,10 +99,13 @@ impl WinAx {
             cache
                 .SetTreeFilter(&uia.ControlViewCondition().map_err(err("control view"))?)
                 .map_err(err("tree filter"))?;
+            let one = cache.Clone().map_err(err("cache request"))?;
+            one.SetTreeScope(TreeScope_Element).map_err(err("tree scope"))?;
             Ok(WinAx {
                 background,
                 uia,
                 cache,
+                one,
                 store: Vec::new(),
                 last: Vec::new(),
             })
@@ -246,6 +252,74 @@ impl Accessibility for WinAx {
         let (pid, _) = probe::owner_of(unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() });
         let start_time = probe::start_time(pid)?;
         Some(TargetBinding { pid, start_time })
+    }
+
+    fn landing(&mut self, at: Option<(f64, f64)>) -> (Option<String>, Vec<AxElement>) {
+        const NOTHING: (Option<String>, Vec<AxElement>) = (None, Vec::new());
+        self.store.clear();
+        self.last.clear();
+        // SAFETY: UIA client calls on this thread; each failure ends the read.
+        let found = unsafe {
+            match at {
+                Some((x, y)) => {
+                    let p = POINT {
+                        x: x as i32,
+                        y: y as i32,
+                    };
+                    self.uia.ElementFromPointBuildCache(p, &self.one)
+                }
+                None => self.uia.GetFocusedElementBuildCache(&self.one),
+            }
+        };
+        // SAFETY: as above.
+        let (Ok(mut at), Ok(walker)) = (found, unsafe { self.uia.ControlViewWalker() }) else {
+            return NOTHING;
+        };
+        let start = probe::memo_start_time();
+        let mut app = None;
+        let mut out: Vec<AxElement> = Vec::new();
+        let mut dialog = None;
+        for _ in 0..MAX_DEPTH {
+            let Ok(read) = self.read(&at, false, MAX_DEPTH) else {
+                break;
+            };
+            let node = uia::to_ax(&read, &start);
+            if app.is_none() {
+                app = probe::image_path(read.process_id).and_then(|p| winlist::app_name(&p));
+            }
+            if node.secure {
+                out.clear(); // nothing in a password field is named
+            }
+            if out.len() < 2
+                && let Some(e) = uia::landing(&node, out.is_empty())
+            {
+                out.push(e);
+            }
+            if node.dialog {
+                // SAFETY: a fresh read of the dialog and what is in it.
+                if let Ok(all) = unsafe { at.BuildUpdatedCache(&self.cache) }
+                    && let Ok(all) = self.read(&all, false, 0)
+                {
+                    let all = uia::to_ax(&all, &start);
+                    dialog = all
+                        .owner
+                        .map(|o| privacy::dialog_text(&all, o))
+                        .filter(|t| !t.is_empty());
+                }
+                break;
+            }
+            // SAFETY: as above; the desktop has no parent.
+            match unsafe { walker.GetParentElementBuildCache(&at, &self.one) } {
+                Ok(p) => at = p,
+                Err(_) => break,
+            }
+        }
+        for e in &mut out {
+            if e.role != privacy::SECURE_ROLE {
+                e.dialog = dialog.clone();
+            }
+        }
+        (app, out)
     }
 
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {

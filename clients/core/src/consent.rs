@@ -158,6 +158,26 @@ pub fn default_path() -> Option<PathBuf> {
     Some(Path::new(&home).join(".freefall").join(FILE))
 }
 
+/// `~/.freefall/client-drive-consent`: there once the user allowed the mouse
+/// and keyboard. Delete it to be asked again.
+pub fn drive_path() -> Option<PathBuf> {
+    default_path().map(|p| p.with_file_name("client-drive-consent"))
+}
+
+/// Whether Drive may run: allowed before, or allowed now. Only a yes is kept;
+/// one that cannot be kept still counts for this run.
+pub fn drive(path: Option<PathBuf>, ask: impl FnOnce() -> bool) -> bool {
+    if path.as_ref().is_some_and(|p| p.is_file()) {
+        return true;
+    }
+    let yes = ask();
+    if let (true, Some(path)) = (yes, path) {
+        let _ = path.parent().map(create_private_dir);
+        let _ = std::fs::write(path, "The user allowed Freefall to use the mouse and keyboard.\n");
+    }
+    yes
+}
+
 fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     if dir.is_dir() {
         return Ok(());
@@ -199,6 +219,16 @@ mod tests {
         let d = std::env::temp_dir().join(format!("freefall-consent-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    #[test]
+    fn drive_is_asked_until_a_yes_and_never_after() {
+        let path = Some(dir("drive").join("client-drive-consent"));
+        assert!(!drive(path.clone(), || false));
+        assert!(!drive(path.clone(), || false), "a no is not kept");
+        assert!(drive(path.clone(), || true));
+        assert!(drive(path, || panic!("asked again")));
+        assert!(drive(None, || true) && !drive(None, || false));
     }
 
     fn names(v: &[&str]) -> Vec<String> {

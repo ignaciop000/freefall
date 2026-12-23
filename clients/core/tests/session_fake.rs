@@ -1587,3 +1587,53 @@ fn a_step_is_shown_where_it_lands() {
     assert_eq!(at("click 10 20", 99), None, "a frame it does not know");
     assert_eq!(at("click 99999 20", 1), None, "outside the frame");
 }
+
+#[test]
+fn only_a_whole_screen_drive_that_asks_little_tells_what_a_step_lands_on() {
+    for (only, private, want) in [(true, false, 1), (false, false, 0), (true, true, 0)] {
+        let (mut c, mut brain, h) = if private {
+            login_session(Mode::Drive)
+        } else {
+            drive_session()
+        };
+        c.cfg.only_sensitive = only;
+        h.landing.borrow_mut().push(AxElement {
+            role: "button".into(),
+            title: Some("Pagar".into()),
+            ..Default::default()
+        });
+        while !brain.idle() {}
+        for ask in [
+            json!({"query_id": "q1", "at": [10, 20]}),
+            json!({"query_id": "q1", "focus": true}),
+        ] {
+            brain.say("ax.query", ask);
+            c.pump(T).unwrap();
+            let r = brain.expect("ax.result");
+            let found = r["elements"].as_array().unwrap();
+            let named = found.iter().filter(|e| e["title"] == json!("Pagar"));
+            assert_eq!(named.count(), want, "{only} {private}");
+        }
+    }
+}
+
+#[test]
+fn unknown_focus_types_when_only_sensitive_steps_ask_and_a_password_still_does_not() {
+    let (mut c, mut brain, h) = drive_session();
+    c.cfg.only_sensitive = true;
+    let mut sent = |id: &str, line: &str| {
+        let r = command(&mut brain, &mut c, json!([cmd(id, line)]));
+        r[0]["error"].as_str().unwrap_or("sent").to_string()
+    };
+    assert_eq!(sent("n1", "type \"y\""), "sent", "no app in front");
+    h.tree.borrow_mut().extend(login_tree());
+    *h.front.borrow_mut() = Some(APP);
+    assert_eq!(sent("n2", "type \"y\""), "sent", "the focus is unknown");
+    assert_eq!(
+        sent("n3", "type \"y\\tz\""),
+        "secure_field",
+        "a Tab may reach the password"
+    );
+    h.tree.borrow_mut()[1].focused = true;
+    assert_eq!(sent("n4", "type \"y\""), "secure_field", "a password field");
+}

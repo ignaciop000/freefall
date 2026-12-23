@@ -1,0 +1,133 @@
+"""Whole-screen Drive from the Windows bar asks only before sensitive steps.
+
+The gate reads from the client the name of what a line lands on, right before
+it goes out: a folder or a plain Return runs, a Pay button asks. No model, no
+TCP and no input: a gate with a session that answers from a table."""
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from freefall.commands import parse_line
+from freefall.config import Config
+from freefall.decide.local import LocalDecider
+from freefall.safety.gate import TypedLine
+from freefall.server.dispatch import WireGate
+from brain_host import as_brain_host
+
+
+@pytest.fixture(autouse=True)
+def windows_brain(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+
+
+def button(name, **more):
+    return {"role": "button", "title": name, **more}
+
+
+def field(name=None, role="field"):
+    return {"role": role, **({"title": name} if name else {})}
+
+
+def outcome(line, els=(), app="notepad", task="abrí el Bloc de notas y escribí una lista", only=True, held=()):
+    async def landing(at=None):
+        assert (at is not None) == line.startswith(("click", "double", "drag"))
+        return app, list(els)
+
+    async def emit(*a, **k):
+        pass
+
+    s = SimpleNamespace(
+        cfg=Config(), mode="drive", state={"held": list(held)}, held=set(), typed_line=TypedLine(), cmd_id="c_1"
+    )
+    s.platform, s.confirmations, s.only_sensitive, s.landing, s.emit = "windows", True, only, landing, emit
+    asked = []
+
+    async def run():
+        gate = WireGate(s, LocalDecider())
+
+        async def ask(cmd, verdict):
+            asked.append(verdict.reason)
+            return False
+
+        gate.confirm = ask
+        cmd = parse_line(line)
+        return await gate.finalize(cmd, await gate.assess(cmd, None, f"Task: {task}"))
+
+    v = asyncio.run(run())
+    return "asks" if asked else v.action
+
+
+@pytest.mark.parametrize(
+    "line,els",
+    [
+        ("click 5 5", [button("Carpeta")]),
+        ("click 5 5", [button("Aceptar")]),
+        ("click 5 5", [button("Cancelar", dialog="Informe.docx ya existe. ¿Desea reemplazarlo?")]),
+        ("double 5 5", [{"role": "listitem", "title": "Papelera de reciclaje"}]),
+        ("click 5 5", [{"role": "menuitem", "title": "Formato"}]),
+        ("click 5 5", [field("Mensaje")]),  # it only takes the focus
+        ("click 5 5", []),
+        ('type "leche y pan"', [field("Editor de texto", "document")]),
+        ('type "leche y pan"', []),
+        ('type "borrar la lista"', [field("Editor de texto", "document")]),
+        ("press return", [field("Editor de texto", "document")]),
+        ("press return", [field("Buscar")]),
+        ("press space", [button("Reproducir")]),
+        ("press backspace", [field("Editor de texto", "document")]),
+        ("press ctrl+s", []),
+        ("press win", []),
+        ('open "Notepad"', []),
+    ],
+)
+def test_everyday_steps_run(line, els):
+    assert outcome(line, els) == "allow"
+    # Also in a task that names something sensitive, once the step has a name.
+    if els or not line.startswith("click"):
+        assert outcome(line, els, task="borrá el archivo viejo del escritorio") == "allow"
+
+
+@pytest.mark.parametrize(
+    "line,els",
+    [
+        ("click 5 5", [button("Pagar")]),
+        ("click 5 5", [button("Eliminar")]),
+        ("click 5 5", [button("Enviar")]),
+        ("double 5 5", [button("Uninstall")]),
+        ("click 5 5", [{"role": "text", "title": "ícono"}, button("Comprar ahora")]),  # the button around it
+        ("click 5 5", [button("Aceptar", dialog="¿Eliminar el archivo Informe.docx?")]),
+        ("click 5 5", [button("Desinstalar")]),
+        ("click 5 5", [{"role": "menuitem", "title": "Vaciar Papelera de reciclaje"}]),
+        ("click 5 5", [button("Sí", dialog="Informe.docx ya existe. ¿Desea reemplazarlo?")]),
+        ("press return", [button("Eliminar")]),
+        ("press space", [button("Send")]),
+        ("press return", [field("Escribe un mensaje")]),
+        ("press return", []),  # nobody can tell: it may send
+        ('type "secreto"', [{"role": "password"}]),
+        ('type "4111"', [field("Número de tarjeta")]),
+        ("press delete", [{"role": "row", "title": "Informe.docx"}]),
+        ("press alt+f4", []),
+        ("press ctrl+enter", [field("Cuerpo", "document")]),
+    ],
+)
+def test_sensitive_steps_ask(line, els):
+    assert outcome(line, els) == "asks"
+
+
+def test_return_asks_in_chat_mail_and_consoles():
+    for app in ("whatsapp", "outlook", "windowsterminal"):
+        assert outcome("press return", [field("Texto", "document")], app=app) == "asks", app
+
+
+def test_a_click_nobody_can_name_asks_in_a_sensitive_task():
+    assert outcome("click 5 5", [], task="pagá la factura de luz: pay the bill") == "asks"
+
+
+def test_rules_that_deny_still_deny():
+    line = r'type "rm -rf /"'
+    assert outcome(line, [field("Texto")]) == outcome(line, [field("Texto")], only=False) == "deny"
+
+
+def test_without_it_every_return_still_asks():
+    assert outcome("press return", [field("Editor de texto", "document")], only=False) == "asks"

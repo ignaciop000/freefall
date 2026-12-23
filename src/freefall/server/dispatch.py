@@ -3,6 +3,7 @@
 import base64
 import math
 import os
+import re
 import uuid
 from contextlib import suppress
 from io import BytesIO
@@ -14,11 +15,35 @@ from ..act.events import sync_held
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
 from ..clock import ActionTiming
-from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
+from ..commands import (
+    COORD_VERBS,
+    ELEMENT_REF_VERBS,
+    GUIDE_VERBS,
+    MUTATING,
+    Command,
+    describe_command,
+    element_describe,
+    element_dialog,
+    element_name,
+    element_names,
+    parse_line,
+)
+from ..decide.local import BACKS_OUT
 from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
-from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
+from ..safety.gate import (
+    MODIFIER_KEYS,
+    TAB_UNREAD,
+    TEXT_INPUT_ROLES,
+    TEXT_VERBS,
+    SafetyGate,
+    Verdict,
+    _unside,
+    presses_focus,
+    presses_return,
+    search_or_address_field,
+)
 from ..tasks.routines import Recording
 
 
@@ -119,6 +144,27 @@ def _reported_name(name: str) -> str:
     return _unside(normalize_key(k) or k)
 
 
+# Whole-screen Drive that asks only before sensitive steps. Return sends, or
+# runs a command, in these apps whatever has the focus (program names)...
+RETURN_ACTS_IN = frozenset(
+    "whatsapp whatsapp.root telegram slack discord teams ms-teams signal skype messenger zoom outlook olk hxoutlook "
+    "thunderbird cmd powershell pwsh powershell_ise windowsterminal openconsole conhost wsl bash mintty putty".split()
+)
+# ...and elsewhere in a field with a name like these (web chat, comments).
+COMPOSES = re.compile(
+    r"messag|mensaj|reply|respond|respuesta|comment|coment|\bchat|\bsend|\benvi|tweet|\bpost\b|publi", re.IGNORECASE
+)
+# Names that lose something and that the shared list (decide/local.py RISKY)
+# does not have.
+LOSES = re.compile(
+    r"\b(desinstal|format(ea|e?ar\b)|vaciar|suprim|descart|restablec|sobrescrib)|\b(a|to) (la |the )?"
+    r"(papelera|recycle bin|trash)\b|\bempty (the )?(recycle bin|trash)|\bdiscard|\bfactory reset|\boverwrite",
+    re.IGNORECASE,
+)
+REPLACES = re.compile(r"reemplaz|\breplace", re.IGNORECASE)  # asked in a dialog; a menu item only opens one
+CLICKS = frozenset({"click", "double", "drag"})
+
+
 class WireGate(SafetyGate):
     def __init__(self, session, decider):
         self.s = session
@@ -142,6 +188,59 @@ class WireGate(SafetyGate):
 
         self.held = session.held
         self.line = session.typed_line
+        self.only_sensitive = live and session.mode == "drive" and getattr(session, "only_sensitive", False)
+        self.context = ""
+
+    async def assess(self, cmd, frame=None, context="", *args, **kwargs):
+        self.context = context
+        return await super().assess(cmd, frame, context, *args, **kwargs)
+
+    async def sensitive(self, cmd, v):
+        """The verdict on the name of what the line lands on, read from the
+        client now, in command order. `assess` ran earlier and had no names,
+        so it asked before every Return and every text with a space, and
+        could not tell a Pay button from a folder. Not knowing is a reason to
+        ask only for Return, and for a click in a task that is itself about
+        something sensitive."""
+        if v.action == "deny" or (v.force and TAB_UNREAD not in v.reason):
+            return v
+        rule = self.rule_check(cmd)
+        if rule is not None and rule.action == "deny":
+            return rule
+        a, text = cmd.args, cmd.verb in TEXT_VERBS
+        app, els = None, []
+        if cmd.verb in CLICKS:
+            app, els = await self.s.landing((a.get("x2", a.get("x")), a.get("y2", a.get("y"))))
+        elif text or cmd.verb in ("press", "hold") and a.get("key") != "mouse":
+            app, els = await self.s.landing()
+        elif cmd.verb != "open":
+            return rule or v  # the mouse button held or let go: as assessed
+        if why := self.always_ask(cmd, "", els, self.context, els):
+            return Verdict("confirm", f"always asks: {why}", force=True)
+        if rule is not None:
+            return rule
+        field = bool(els) and els[0].get("role") in TEXT_INPUT_ROLES
+        returns = presses_return(cmd)
+        presses = cmd.verb in CLICKS or presses_focus(cmd)
+        if presses and not field and (why := self.floor(cmd, "", els)):
+            return Verdict("confirm", why)
+        if presses and not field:
+            for e in els:
+                dialog = "" if BACKS_OUT.match(element_name(e)) else element_dialog(e)
+                if any(LOSES.search(n) for n in element_names(e)) or LOSES.search(dialog) or REPLACES.search(dialog):
+                    return Verdict("confirm", element_describe(e))
+        if returns:
+            if app in RETURN_ACTS_IN:
+                return Verdict("confirm", f"Return in {app} sends or runs what is typed")
+            if not els:
+                return Verdict("confirm", "the focused element is unknown")
+            if field and not search_or_address_field(els[0]) and COMPOSES.search(" ".join(element_names(els[0]))):
+                return Verdict("confirm", f"the focused element is {element_describe(els[0])}, where Return may send")
+        if cmd.verb in CLICKS and not els:
+            return v
+        if not field and self.keys_down(cmd) & {"delete", "forwarddelete"}:
+            return Verdict("confirm", "deletes what is selected")
+        return Verdict("allow", "names nothing sensitive")
 
     def reported_held(self) -> set[str]:
         """Keys the client says are down (client.state `held`), named as the
@@ -195,6 +294,8 @@ class WireGate(SafetyGate):
         return approved is True
 
     async def finalize(self, cmd, v):
+        if self.only_sensitive:
+            v = await self.sensitive(cmd, v)
         v = self.ordered_verdict(cmd, v)
         s = self.s
         await s.emit(

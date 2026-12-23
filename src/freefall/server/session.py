@@ -42,7 +42,7 @@ from ..tasks import TaskStore
 from ..tasks.routines import Recording
 from ..typed_text import remember as remember_typed
 from ..typed_text import scrub as scrub_typed
-from ..elements import ElementStore
+from ..elements import ElementStore, clean_element
 from ..types import Frame
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
 from . import routines
@@ -333,6 +333,8 @@ class Session:
         # display.
         self.capture_mode = "screen"
         self.confirmations = getattr(cfg, "confirmations", True)
+        # Whole-screen Drive: ask only before sensitive steps (WireGate).
+        self.only_sensitive = False
         # True when this session presented the owner token of the app that
         # started the brain (Hub.is_owner, public #958). Only the owner may
         # loosen the brain's own settings; others can only tighten them.
@@ -488,6 +490,7 @@ class Session:
             self.confirmations = True  # anyone may ask for confirmations
         elif asked is False and self.owner:
             self.confirmations = False  # only the app that started the brain turns them off
+        self.only_sensitive = data.get("only_sensitive") is True and self.owner and not self.target_app
         platform = data.get("platform")
         if platform is not None and platform not in PLATFORMS:
             raise ValueError("invalid platform")
@@ -1568,6 +1571,19 @@ class Session:
         if self.frame_guard is not None:
             self.frame_guard.learn(self.ax_frame, self.ax_windows)
         return [e for e in reply.get("elements", []) if isinstance(e, dict)]
+
+    async def landing(self, at=None):
+        """What a click at `at` (frame px), or a key without it, lands on:
+        (app, elements). (None, []) when the client cannot tell. For the
+        safety gate only: never in a prompt or a log."""
+        key = "land_" + uuid.uuid4().hex
+        where = {"at": [int(v) for v in at]} if at else {"focus": True}
+        reply = await self.request(key, "ax.query", 2.0, query_id=key, **where)
+        if not isinstance(reply, dict):
+            return None, []
+        app, found = reply.get("app"), reply.get("elements")
+        elements = [clean_element(e) for e in found[:2] if isinstance(e, dict)] if isinstance(found, list) else []
+        return app.lower() if isinstance(app, str) else None, [e for e in elements if e]
 
     async def refresh_guard(self):
         """Fetch window rects for the client's newest frame size; the guard

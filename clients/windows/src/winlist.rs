@@ -205,6 +205,12 @@ pub fn first_window(candidates: &[isize], fallback: isize) -> isize {
     candidates.iter().copied().find(|h| *h != 0).unwrap_or(fallback)
 }
 
+/// `C:\a\Slack.exe` is `slack`.
+pub fn app_name(image_path: &str) -> Option<String> {
+    let file = image_path.rsplit(['\\', '/']).next()?.to_lowercase();
+    Some(file.strip_suffix(".exe").unwrap_or(&file).to_string())
+}
+
 /// `--private NAME`: the executable's file stem, case-insensitive
 /// (`notepad`, `Notepad.exe` and a full path all match notepad.exe).
 pub fn exe_matches(image_path: &str, name: &str) -> bool {
@@ -374,6 +380,12 @@ fn considered(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_app_is_named_by_its_program() {
+        assert_eq!(app_name(r"C:\a\Slack.exe").as_deref(), Some("slack"));
+        assert_eq!(app_name("WhatsApp.Root.exe").as_deref(), Some("whatsapp.root"));
+    }
 
     fn raw(hwnd: isize, pid: u32, bounds: [i32; 4]) -> RawWindow {
         RawWindow {

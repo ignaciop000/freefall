@@ -32,8 +32,8 @@ use crate::typed::without_typed_text;
 pub const CONSENT_ID: &str = "consent";
 /// The id of the question before a task that uses the real mouse and keyboard.
 pub const DRIVE_ID: &str = "drive";
-const DRIVE_QUESTION: &str = "For this task Freefall moves your mouse and types with your keyboard, in any window. \
-     Press Esc twice to stop it. Moving the mouse while it acts stops it too.";
+const DRIVE_QUESTION: &str = "Freefall moves your mouse and types with your keyboard, in any window. You are asked this \
+     once; after that only before sensitive steps. Press Esc twice to stop a task. Moving the mouse while it acts stops it too.";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Reply {
@@ -175,7 +175,7 @@ impl Ui {
         })
     }
 
-    /// The question before every Drive task. Never remembered.
+    /// The question before the first Drive task (`consent::drive`).
     pub fn drive_consent(&self) -> bool {
         self.wait_for_yes(DRIVE_ID, "drive", DRIVE_QUESTION)
     }

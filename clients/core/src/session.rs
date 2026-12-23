@@ -29,6 +29,9 @@ pub struct ClientConfig {
     pub mode: Mode,
     pub scope: CaptureScope,
     pub drive_consent: bool,
+    /// Whole-screen Drive asks only before sensitive steps. Never set where no
+    /// one can answer.
+    pub only_sensitive: bool,
     pub confirm: ConfirmPolicy,
     /// `platform` in session.create (macos, windows, linux): the brain plans
     /// ctrl shortcuts on Windows and Linux. From the client name by default.
@@ -49,6 +52,7 @@ impl ClientConfig {
             mode: Mode::DryRun,
             scope: CaptureScope::FullScreen { display: 1 },
             drive_consent: false,
+            only_sensitive: false,
             confirm: ConfirmPolicy::Deny,
             platform: platform_of(client_name).map(str::to_string),
             owner_token: None,
@@ -302,6 +306,7 @@ impl<T: Transport> Client<T> {
             target_app,
             capabilities,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
+            only_sensitive: self.names_landings().then_some(true),
             platform: self.cfg.platform.clone(),
             owner_nonce: None,
             owner_proof: None,
@@ -510,6 +515,26 @@ impl<T: Transport> Client<T> {
                 let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
                 self.reply(r, approved)?;
             }
+            BrainEvent::AxQuery(q) if (q.focus || q.at.is_some()) && self.names_landings() => {
+                let last = self.frames.back().map(|(_, m)| *m);
+                let at = q.at.and_then(|[x, y]| last?.to_global(x, y).ok());
+                let (app, elements) = if q.focus || at.is_some() {
+                    self.b.ax.landing(at)
+                } else {
+                    (None, Vec::new())
+                };
+                let query_id = q.query_id.clone();
+                let frame = last.map(|m| m.frame);
+                self.send(
+                    ev::AX_RESULT,
+                    &AxResult {
+                        query_id,
+                        app,
+                        elements,
+                        frame,
+                    },
+                )?;
+            }
             BrainEvent::AxQuery(q) => {
                 // Only the bound target's elements; without one, nothing (no other app is read).
                 let (elements, frame) = match (self.binding(), self.frames.back().map(|(_, m)| *m)) {
@@ -709,7 +734,8 @@ impl<T: Transport> Client<T> {
         // lands in a field this read never saw, so it needs one whatever the
         // focus (found in review).
         if c.confirmed != Some(true)
-            && (leaves_field_then_types(&line) || (into_focused_field(&line) && self.types_into_secure()))
+            && ((leaves_field_then_types(&line) && (!self.names_landings() || self.front_has_secure()))
+                || (into_focused_field(&line) && self.types_into_secure()))
         {
             return Err(privacy::SECURE_FIELD.into());
         }
@@ -762,28 +788,49 @@ impl<T: Transport> Client<T> {
             return true;
         }
         let bound = self.binding();
+        // "Only sensitive steps ask": then not knowing is no reason to.
+        let unknown = !self.names_landings();
         let front = || (self.cfg.mode == Mode::Drive).then(|| self.b.ax.front()).flatten();
         let Some(target) = bound.or_else(front) else {
-            return true;
+            return unknown;
         };
         let (clicked, m) = match self.clicked {
             Some((p, m)) => (Some(p), m),
             None => match self.frames.back() {
                 Some((_, m)) => (None, *m),
-                None => return true,
+                None => return unknown,
             },
         };
         match self.b.ax.tree(target, m.region, m.frame) {
             Ok(tree) => {
                 privacy::types_into_secure(&tree, target, clicked)
-                    || (bound.is_none() && !privacy::focus_known(&tree, target))
+                    || (bound.is_none() && unknown && !privacy::focus_known(&tree, target))
             }
             Err(e) => {
-                self.log
-                    .push(format!("focus read failed, counted as a password field: {e}"));
-                true
+                self.log.push(format!("focus read failed: {e}"));
+                unknown
             }
         }
+    }
+
+    /// Whole-screen Drive that asks only before sensitive steps: this client
+    /// tells the gate what each step lands on.
+    fn names_landings(&self) -> bool {
+        self.cfg.only_sensitive && self.cfg.mode == Mode::Drive && self.binding().is_none()
+    }
+
+    /// A password field is in the app in front. A failed read counts as one.
+    fn front_has_secure(&mut self) -> bool {
+        fn secure(n: &privacy::AxNode) -> bool {
+            n.secure || n.children.iter().any(secure)
+        }
+        let (Some(front), Some((_, m))) = (self.b.ax.front(), self.frames.back()) else {
+            return true;
+        };
+        self.b
+            .ax
+            .tree(front, m.region, m.frame)
+            .map_or(true, |t| t.iter().any(secure))
     }
 
     /// Let go of every key and button the agent holds (drive mode), as a stop

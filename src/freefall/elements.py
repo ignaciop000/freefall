@@ -193,6 +193,18 @@ def parse_table(data: dict) -> ElementTable:
     return ElementTable(table, seq, w, h, out, truncated=data.get("truncated") is True or capped)
 
 
+def clean_element(e: dict) -> dict | None:
+    """One element from the client by role and names, checked like a table's."""
+    role = _clean_text(e.get("role"))
+    if role is None:
+        return None
+    el: dict[str, Any] = {"role": role[:64]}
+    for k in () if role in SECURE_ROLES else TEXT_KEYS:
+        if k != "value" and (v := _clean_text(e.get(k))):
+            el[k] = v
+    return el
+
+
 class ElementStore:
     """The newest table from the client, and a way to wait for one that
     matches a frame (the client reads AX right after it sends the frame)."""

@@ -59,6 +59,13 @@ pub trait Accessibility {
     fn front(&self) -> Option<TargetBinding> {
         None
     }
+    /// Whole-screen Drive: what a click at `at` (global points) or, with
+    /// None, a key lands on in whatever app is there: the app's name, then the
+    /// element and the control around it, by role and name only. For the
+    /// brain's safety gate on this computer. Nothing (the default): unknown.
+    fn landing(&mut self, _at: Option<(f64, f64)>) -> (Option<String>, Vec<AxElement>) {
+        (None, Vec::new())
+    }
     /// Act on an element without the pointer (invoke, focus, set value).
     /// Returns the `observed.via` value: ax-press, ax-focus, ax-insert, ax-value.
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String>;

@@ -193,6 +193,45 @@ pub fn to_ax(e: &UiaElement, start_time: &dyn Fn(u32) -> Option<u64>) -> AxNode 
     }
 }
 
+/// Something you press: it says what a click on the text or picture in it does.
+pub fn pressable(role: &str) -> bool {
+    matches!(
+        role,
+        "button" | "link" | "tab" | "menuitem" | "checkbox" | "radio" | "row" | "cell" | "listitem"
+    )
+}
+
+/// The element of `Accessibility::landing` for one node on the way up from
+/// where a step lands: the `first` one that says something, then only a
+/// control around it. Role and names, never a value; of a password field only
+/// its role.
+pub fn landing(n: &AxNode, first: bool) -> Option<AxElement> {
+    let named = n.title.is_some() || n.label.is_some();
+    let says = n.secure || named || !matches!(n.role.as_str(), "group" | "window" | "image" | "text");
+    if !(if first {
+        says && n.role != "window"
+    } else {
+        named && pressable(&n.role)
+    }) {
+        return None;
+    }
+    let [x, y, w, h] = n.rect;
+    let mut e = AxElement {
+        role: n.role.clone(),
+        x,
+        y,
+        w,
+        h,
+        ..Default::default()
+    };
+    if n.secure {
+        e.role = SECURE_ROLE.to_string();
+    } else {
+        (e.title, e.label, e.id) = (n.title.clone(), n.label.clone(), n.id.clone());
+    }
+    Some(e)
+}
+
 /// Background mode posts keys to the target's focus window
 /// (GetGUIThreadInfo) even while another app is in front, when UIA reports
 /// no keyboard focus: the element that is that window counts as focused, so
@@ -351,6 +390,27 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
 mod tests {
     use super::*;
     use freefall_client_core::privacy::element_table;
+
+    #[test]
+    fn a_landing_names_the_element_and_the_control_around_it_never_a_value() {
+        let node = |role: &str, title: &str| AxNode {
+            role: role.into(),
+            title: non_empty(title),
+            value: Some("typed".into()),
+            ..Default::default()
+        };
+        let named = |n: &AxNode, first| landing(n, first).map(|e| (e.role, e.title, e.value));
+        let got = |role: &str, title: &str| Some((role.to_string(), non_empty(title), None));
+        assert_eq!(named(&node("text", "Pagar"), true), got("text", "Pagar"));
+        assert_eq!(named(&node("button", "Pagar"), false), got("button", "Pagar"));
+        assert_eq!(named(&node("field", ""), true), got("field", ""));
+        for (role, title, first) in [("group", "", true), ("window", "Bank", true), ("group", "Bank", false)] {
+            assert_eq!(named(&node(role, title), first), None, "{role} {title}");
+        }
+        let mut password = node("field", "Password");
+        password.secure = true;
+        assert_eq!(named(&password, true), got(SECURE_ROLE, ""));
+    }
 
     #[test]
     fn a_document_is_not_a_text_field() {
