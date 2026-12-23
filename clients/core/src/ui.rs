@@ -1,0 +1,261 @@
+//! A window in front of a client: one JSON object per line, both ways.
+//!
+//! `freefall-windows --ui` is started by the Windows bar. The bar only shows
+//! things and sends answers; every rule stays in the session and the brain.
+//!
+//! To the window (stdout): `log`, `status`, `step`, `say`, `ask`, `unask` and
+//! one last `end`. From the window (stdin): first `{"task": "..."}`, then
+//! `{"answer": ID, "yes": BOOL}` and `{"stop": true}`. The end of the input is
+//! a stop: a task never goes on without its Stop button. Only `"yes": true`
+//! is a yes.
+//!
+//! Typed text is written as its length in `step` lines. An `ask` line carries
+//! the whole text, because the user has to see what they say yes to.
+
+use std::cell::{Cell, RefCell};
+use std::io::{BufRead, Write};
+use std::rc::Rc;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+
+use serde_json::{Value, json};
+
+use crate::consent;
+use crate::protocol::{BrainEvent, ConfirmRequest};
+use crate::session::Client;
+use crate::transport::Transport;
+use crate::typed::without_typed_text;
+
+/// The id of the consent question, which the client asks, not the brain.
+pub const CONSENT_ID: &str = "consent";
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Reply {
+    Answer { id: String, yes: bool },
+    Stop,
+}
+
+/// One line from the window. None: not a message of ours, ignored.
+pub fn parse_reply(line: &str) -> Option<Reply> {
+    let v: Value = serde_json::from_str(line).ok()?;
+    if v["stop"] == true {
+        return Some(Reply::Stop);
+    }
+    Some(Reply::Answer {
+        id: v["answer"].as_str()?.to_string(),
+        yes: v["yes"] == true,
+    })
+}
+
+/// The first line from the window: what to do.
+pub fn parse_task(line: &str) -> Result<String, String> {
+    let v: Value = serde_json::from_str(line).map_err(|e| format!("--ui needs a task line first: {e}"))?;
+    match v["task"].as_str().map(str::trim) {
+        Some(task) if !task.is_empty() => Ok(task.to_string()),
+        _ => Err("--ui needs a task line first: {\"task\": \"...\"}".into()),
+    }
+}
+
+/// How the task ended, in the model's words: the text of a `done` line.
+fn done_text(line: &str) -> Option<&str> {
+    let text = line.trim().strip_prefix("done ")?.trim();
+    let text = text.strip_prefix('"').unwrap_or(text);
+    let text = text.strip_suffix('"').unwrap_or(text);
+    (!text.is_empty()).then_some(text)
+}
+
+pub struct Ui {
+    out: RefCell<Box<dyn Write>>,
+    replies: Receiver<Reply>,
+    stopped: Cell<bool>,
+    /// The question on screen now.
+    shown: RefCell<Option<String>>,
+    labels: Cell<usize>,
+    said: Cell<usize>,
+}
+
+impl Ui {
+    pub fn new(out: Box<dyn Write>, replies: Receiver<Reply>) -> Rc<Self> {
+        Rc::new(Ui {
+            out: RefCell::new(out),
+            replies,
+            stopped: Cell::new(false),
+            shown: RefCell::new(None),
+            labels: Cell::new(0),
+            said: Cell::new(0),
+        })
+    }
+
+    /// Reads the task from stdin, then answers on a thread of its own.
+    pub fn stdio() -> Result<(Rc<Self>, String), String> {
+        let mut first = String::new();
+        std::io::stdin()
+            .lock()
+            .read_line(&mut first)
+            .map_err(|e| e.to_string())?;
+        let task = parse_task(&first)?;
+        let (send, replies) = channel();
+        std::thread::spawn(move || {
+            for line in std::io::stdin().lock().lines() {
+                let Ok(line) = line else { break };
+                if let Some(reply) = parse_reply(&line)
+                    && send.send(reply).is_err()
+                {
+                    return;
+                }
+            }
+            let _ = send.send(Reply::Stop); // the window is gone
+        });
+        Ok((Ui::new(Box::new(std::io::stdout()), replies), task))
+    }
+
+    /// Whether the window asked to stop (or is gone).
+    pub fn stopped(&self) -> bool {
+        self.stopped.get()
+    }
+
+    fn emit(&self, message: Value) {
+        // A window that is gone shows up as the end of the input, a stop.
+        let mut out = self.out.borrow_mut();
+        let _ = writeln!(out, "{message}");
+        let _ = out.flush();
+    }
+
+    pub fn log(&self, text: &str) {
+        self.emit(json!({"ev": "log", "text": text}));
+    }
+
+    pub fn end(&self, ok: bool, text: &str) {
+        self.emit(json!({"ev": "end", "ok": ok, "text": text}));
+    }
+
+    fn ask(&self, id: &str, kind: &str, text: &str, seconds: Option<f64>) {
+        self.emit(json!({"ev": "ask", "id": id, "kind": kind, "text": text, "seconds": seconds}));
+    }
+
+    /// The consent question before the first frame. Waits for its answer: a
+    /// stop, or a window that is gone, is never a yes.
+    pub fn consent(self: &Rc<Self>) -> consent::Ask {
+        let ui = self.clone();
+        Box::new(move |question: &str| {
+            // Without the part about the keys of a terminal.
+            let text = question.split(" Press Enter").next().unwrap_or(question);
+            ui.ask(CONSENT_ID, "consent", text, None);
+            let answer = loop {
+                match ui.replies.recv() {
+                    Ok(Reply::Answer { id, yes }) if id == CONSENT_ID => break yes,
+                    Ok(Reply::Answer { .. }) => {}
+                    Ok(Reply::Stop) | Err(_) => {
+                        ui.stopped.set(true);
+                        break false;
+                    }
+                }
+            };
+            ui.emit(json!({"ev": "unask"}));
+            Some(if answer { "yes" } else { "no" }.to_string())
+        })
+    }
+
+    /// Between two brain messages: hand the window's answers to the session
+    /// and show what is new.
+    pub fn sync<T: Transport>(&self, c: &mut Client<T>, event: Option<&BrainEvent>) -> Result<(), String> {
+        loop {
+            match self.replies.try_recv() {
+                Ok(Reply::Answer { id, yes }) => c.answer(&id, yes)?,
+                Ok(Reply::Stop) | Err(TryRecvError::Disconnected) => {
+                    if !self.stopped.replace(true) {
+                        c.stop()?;
+                    }
+                    break;
+                }
+                Err(TryRecvError::Empty) => break,
+            }
+        }
+        c.expire_questions()?;
+        for label in &c.labels[self.labels.replace(c.labels.len())..] {
+            self.emit(json!({"ev": "status", "text": label}));
+        }
+        if let Some(BrainEvent::Commands(batch)) = event {
+            for cmd in &batch.cmds {
+                if let Some(text) = done_text(&cmd.line) {
+                    self.emit(json!({"ev": "say", "text": text}));
+                } else if crate::lines::parse(&cmd.line).is_ok_and(|line| line.posts_input()) {
+                    self.emit(json!({"ev": "step", "text": without_typed_text(&cmd.line)}));
+                }
+            }
+        }
+        for text in &c.said[self.said.replace(c.said.len())..] {
+            self.emit(json!({"ev": "say", "text": text}));
+        }
+        self.show(c.question());
+        Ok(())
+    }
+
+    fn show(&self, question: Option<&ConfirmRequest>) {
+        let id = question.map(|q| q.confirm_id.clone());
+        if *self.shown.borrow() == id {
+            return;
+        }
+        match question {
+            Some(q) => self.ask(&q.confirm_id, "step", &q.summary, Some(q.countdown_s)),
+            None => self.emit(json!({"ev": "unask"})),
+        }
+        *self.shown.borrow_mut() = id;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_plain_true_is_a_yes() {
+        let answer = |yes| Some(Reply::Answer { id: "k".into(), yes });
+        assert_eq!(parse_reply(r#"{"answer":"k","yes":true}"#), answer(true));
+        for no in [r#""true""#, "1", "null", "false"] {
+            assert_eq!(parse_reply(&format!(r#"{{"answer":"k","yes":{no}}}"#)), answer(false));
+        }
+        assert_eq!(parse_reply(r#"{"answer":"k"}"#), answer(false));
+        assert_eq!(parse_reply(r#"{"stop":true}"#), Some(Reply::Stop));
+        for junk in ["", "{", "[]", r#"{"yes":true}"#, r#"{"answer":7,"yes":true}"#] {
+            assert_eq!(parse_reply(junk), None, "{junk}");
+        }
+    }
+
+    #[test]
+    fn a_done_line_is_what_freefall_says_last() {
+        assert_eq!(done_text("done \"the list is saved\""), Some("the list is saved"));
+        for none in ["done", "done \"\"", "press return", "say \"done it\""] {
+            assert_eq!(done_text(none), None, "{none}");
+        }
+    }
+
+    #[test]
+    fn the_first_line_is_the_task() {
+        assert_eq!(
+            parse_task(r#"{"task":" escribí \"hola\" "}"#).unwrap(),
+            "escribí \"hola\""
+        );
+        for bad in ["", "hola", "{}", r#"{"task":"  "}"#, r#"{"task":3}"#] {
+            assert!(parse_task(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_consent_question_needs_its_own_yes() {
+        let ask = |replies: Vec<Reply>| {
+            let (send, recv) = channel();
+            for r in replies {
+                send.send(r).unwrap();
+            }
+            drop(send);
+            let ui = Ui::new(Box::new(std::io::sink()), recv);
+            let answer = ui.consent()("Freefall sends your screen. Press Enter to accept: ");
+            (answer.unwrap(), ui.stopped())
+        };
+        let answer = |id: &str, yes| Reply::Answer { id: id.into(), yes };
+        assert_eq!(ask(vec![answer(CONSENT_ID, true)]), ("yes".into(), false));
+        assert_eq!(ask(vec![answer(CONSENT_ID, false)]), ("no".into(), false));
+        assert_eq!(ask(vec![answer("other", true), Reply::Stop]), ("no".into(), true));
+        assert_eq!(ask(vec![]), ("no".into(), true), "the window is gone");
+    }
+}

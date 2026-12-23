@@ -86,6 +86,28 @@ showing the largest part of the app's topmost visible window. It stays on
 that monitor for the session. If you move the app to another monitor, start
 a new session there.
 
+## The bar
+
+`FreefallBar.exe` (Start menu: "Freefall Bar") is a small always-on-top window
+for the same client: type a task and press Enter. Ctrl+Alt+F opens and hides
+it. The microphone button opens Windows voice typing (Win+H).
+
+- **One app** (it starts with the app you were in): Background mode with
+  `--private`. Freefall sees and uses only that app, and risky steps ask with
+  Yes and No buttons. No answer in 60 seconds is a no.
+- **Plan only**: dry run on the whole screen. It shows the steps, nothing is
+  clicked. Whole-screen control needs Drive, which this client refuses.
+
+It holds no rules: it starts `freefall-windows --ui`, which writes one JSON
+object per line and reads the answers from stdin (`core/src/ui.rs`). Capture,
+password manager masking, consent, the safety checks and Esc twice are the
+client's and the brain's own. Closing the bar, its Stop button and a lost pipe
+all stop the task. Clicks Freefall posts itself never press its buttons.
+
+`bar/build.cmd` builds it with the C# compiler that ships with Windows; in a
+checkout it uses `clients/target/release/freefall-windows.exe`, which needs a
+running brain. Its look follows aalbaydhani's live bar (public #2767, MIT).
+
 ## Tests
 
 ```

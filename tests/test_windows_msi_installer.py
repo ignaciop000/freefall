@@ -48,14 +48,17 @@ def test_a_start_menu_entry_runs_the_launcher():
     pkg = wxs().find(f"{W}Package")
     menu = [d for d in pkg.findall(f"{W}StandardDirectory") if d.get("Id") == "ProgramMenuFolder"]
     assert len(menu) == 1
-    (comp,) = menu[0].findall(f"{W}Component")
+    comp, bar = menu[0].findall(f"{W}Component")
+    (bar_link,) = bar.findall(f"{W}Shortcut")
+    assert bar_link.get("Name") == "Freefall Bar"
+    assert bar_link.get("Target") == "[INSTALLFOLDER]bin\\FreefallBar.exe"
     (link,) = comp.findall(f"{W}Shortcut")
     assert link.get("Name") == "Freefall" and link.get("Target") == "[INSTALLFOLDER]freefall.cmd"
     assert link.get("WorkingDirectory") == "INSTALLFOLDER"
     key = comp.find(f"{W}RegistryValue")
     assert key.get("KeyPath") == "yes" and key.get("Root") == "HKCU"  # ICE43
     feature = pkg.find(f"{W}Feature")
-    assert comp.get("Id") in {r.get("Id") for r in feature.findall(f"{W}ComponentRef")}
+    assert {comp.get("Id"), bar.get("Id")} <= {r.get("Id") for r in feature.findall(f"{W}ComponentRef")}
 
 
 def test_the_installer_has_pages_and_says_where_freefall_went():

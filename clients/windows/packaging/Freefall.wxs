@@ -55,12 +55,22 @@
                   WorkingDirectory="INSTALLFOLDER" />
         <RegistryValue Root="HKCU" Key="Software\Freefall" Name="StartMenuEntry" Type="integer" Value="1" KeyPath="yes" />
       </Component>
+      <!-- The bar: the same client behind a small window (clients/windows/bar). -->
+      <Component Id="BarMenuEntry" Guid="A4D0C2E7-61B3-4F0A-8E5D-92C7B1F3645E">
+        <Shortcut Id="FreefallBarStart"
+                  Name="Freefall Bar"
+                  Description="Type or say a task in a small bar"
+                  Target="[INSTALLFOLDER]bin\FreefallBar.exe"
+                  WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKCU" Key="Software\Freefall" Name="BarMenuEntry" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
     </StandardDirectory>
 
     <Feature Id="Main" Title="Freefall" Level="1">
       <ComponentGroupRef Id="Staged" />
       <ComponentRef Id="PathEntry" />
       <ComponentRef Id="StartMenuEntry" />
+      <ComponentRef Id="BarMenuEntry" />
     </Feature>
 
     <!-- License, progress and a last page. The last page names the folder,

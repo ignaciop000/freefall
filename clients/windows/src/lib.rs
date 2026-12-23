@@ -32,9 +32,14 @@ pub mod winlist;
 #[cfg(windows)]
 pub mod win;
 
+use std::rc::Rc;
+
+#[cfg(windows)]
+use freefall_client_core::consent;
 use freefall_client_core::consent::Gate;
 use freefall_client_core::fakes;
 use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
+use freefall_client_core::ui::Ui;
 
 pub const CLIENT_NAME: &str = concat!(
     "freefall-windows/",
@@ -61,7 +66,9 @@ pub fn disclosure(a: &Args) -> String {
 /// The binary: `--fake` runs the fake backends on any OS; otherwise the real
 /// Windows backends (Windows only).
 pub fn main() -> i32 {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let windowed = args.iter().any(|a| a == UI_FLAG);
+    args.retain(|a| a != UI_FLAG);
     let a = match runner::parse_args(&args) {
         Ok(a) => a,
         Err(e) => {
@@ -69,6 +76,9 @@ pub fn main() -> i32 {
             return 2;
         }
     };
+    if windowed {
+        return main_ui(a);
+    }
     let print = |line: String| println!("{line}");
     let result = if a.fake {
         // --fake never starts a brain: it is the Start menu entry's check
@@ -76,20 +86,58 @@ pub fn main() -> i32 {
         let backends = fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0;
         runner::run_with_output(CLIENT_NAME, &a, backends, RunHooks::fake(), print).map_err(explain)
     } else {
-        run_real(&a, print)
+        run_real(&a, print, None)
     };
+    runner::exit_code(result)
+}
+
+/// Started by the bar: JSON lines instead of a terminal, the task on stdin
+/// (`freefall_client_core::ui`).
+const UI_FLAG: &str = "--ui";
+
+fn main_ui(mut a: Args) -> i32 {
+    let (ui, task) = match Ui::stdio() {
+        Ok(started) => started,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    a.text = Some(task);
+    let mut by_esc = false;
+    let output = |line: String| {
+        by_esc |= line == runner::STOPPED_BY_ESC;
+        ui.log(&line);
+    };
+    let result = if a.fake {
+        let backends = fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0;
+        runner::run_with_ui(CLIENT_NAME, &a, backends, RunHooks::fake(), output, Some(&ui)).map_err(explain)
+    } else {
+        run_real(&a, output, Some(&ui))
+    };
+    if ui.stopped() || by_esc {
+        ui.end(false, "Stopped.");
+        return 0;
+    }
+    match &result {
+        Ok(()) => ui.end(true, ""),
+        Err(e) => ui.end(false, e),
+    }
     runner::exit_code(result)
 }
 
 /// A real run, with the bundled brain started first when none listens
 /// (public #1213), before anything is shared.
-fn run_real(a: &Args, print: impl FnMut(String)) -> Result<(), String> {
+fn run_real(a: &Args, mut print: impl FnMut(String), ui: Option<&Rc<Ui>>) -> Result<(), String> {
     let exe = std::env::current_exe().unwrap_or_default();
     let ensured = brain::ensure(&a.brain, &exe, brain::START_WAIT)?;
     let mut started = ensured.started;
     if let Some(b) = &started {
         for note in b.notes() {
-            eprintln!("brain: {note}");
+            match ui {
+                Some(_) => print(format!("brain: {note}")),
+                None => eprintln!("brain: {note}"),
+            }
         }
     }
     // The brain may listen on the next free port (another program held the asked one).
@@ -109,7 +157,7 @@ fn run_real(a: &Args, print: impl FnMut(String)) -> Result<(), String> {
         };
         runner::run_with_output(CLIENT_NAME, a, backends, hooks, print)
     } else {
-        real(a, owner_token, print)
+        real(a, owner_token, print, ui)
     };
     match &mut started {
         // The brain this run started: if it died, its own output says why.
@@ -132,25 +180,29 @@ pub fn explain(error: String) -> String {
 }
 
 #[cfg(windows)]
-fn real(a: &Args, owner_token: Option<String>, output: impl FnMut(String)) -> Result<(), String> {
+fn real(a: &Args, owner_token: Option<String>, output: impl FnMut(String), ui: Option<&Rc<Ui>>) -> Result<(), String> {
     win::init()?;
     let target = a.private.as_deref().map(win::find_target).transpose()?;
     let backends = win::backends(target, a.mode == freefall_client_core::protocol::Mode::Background)?;
     let monitor = win::monitor::Monitor::start()?;
+    let gate = match ui {
+        Some(ui) => Gate::new(consent::default_path(), a.yes, ui.consent()),
+        None => Gate::terminal(a.yes),
+    };
     let hooks = RunHooks {
         // Unused without --private (full screen binds nothing).
         target: target.unwrap_or(FAKE_TARGET),
         // The session owns the monitor; the hooks come off when it ends.
         user_events: Box::new(move || monitor.drain()),
         // What is shared, printed once the user said yes.
-        consent: Some(Gate::terminal(a.yes).sharing(disclosure(a))),
+        consent: Some(gate.sharing(disclosure(a))),
         owner_token,
     };
-    runner::run_with_output(CLIENT_NAME, a, backends, hooks, output)
+    runner::run_with_ui(CLIENT_NAME, a, backends, hooks, output, ui.map(|u| &**u))
 }
 
 #[cfg(not(windows))]
-fn real(a: &Args, owner_token: Option<String>, _: impl FnMut(String)) -> Result<(), String> {
+fn real(a: &Args, owner_token: Option<String>, _: impl FnMut(String), _: Option<&Rc<Ui>>) -> Result<(), String> {
     let _ = RunHooks {
         target: FAKE_TARGET,
         user_events: Box::new(Vec::new),
@@ -198,7 +250,7 @@ mod tests {
     fn real_backends_say_where_they_run() {
         #[cfg(not(windows))]
         assert!(
-            real(&runner::parse_args(&[]).unwrap(), None, |_| {})
+            real(&runner::parse_args(&[]).unwrap(), None, |_| {}, None)
                 .unwrap_err()
                 .contains("Windows only")
         );

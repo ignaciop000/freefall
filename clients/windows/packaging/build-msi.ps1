@@ -245,6 +245,10 @@ foreach ($Launcher in @("freefall.cmd", "freefall-brain.cmd", "bin\freefall-brai
   if (-not (Test-Ascii $Text)) { throw "$Launcher must be ASCII" }
   [IO.File]::WriteAllText((Join-Path $Stage $Launcher), ($Text -replace "`r?`n", "`r`n"), [Text.Encoding]::ASCII)
 }
+# The bar, a small window in front of the client: built with the C# compiler
+# that ships with Windows, so it needs no runtime of its own.
+& (Join-Path $Root "clients\windows\bar\build.cmd") (Join-Path $Stage "bin")
+if ($LASTEXITCODE -ne 0) { throw "the bar did not build" }
 Copy-Item -LiteralPath (Join-Path $Root "LICENSE") -Destination (Join-Path $Stage "LICENSE.txt")
 # The installer's license page needs RTF: the LICENSE text, escaped, one
 # paragraph per line.

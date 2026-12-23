@@ -21,5 +21,6 @@ pub mod safety;
 pub mod session;
 pub mod transport;
 pub mod typed;
+pub mod ui;
 
 pub use session::{Client, ClientConfig};

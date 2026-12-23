@@ -257,6 +257,57 @@ fn confirmations_are_denied_and_queries_never_read_other_apps() {
 }
 
 #[test]
+fn a_window_answers_each_confirmation_once_and_silence_or_a_stop_is_a_no() {
+    let (mut c, mut brain, _) = session(Mode::DryRun, false);
+    c.cfg.confirm = ConfirmPolicy::Ask;
+    let ask = |brain: &mut _, id: &str, s: f64| {
+        let brain: &mut Brain = brain;
+        brain.say(
+            "confirm.request",
+            json!({"confirm_id": id, "cmd_id": "c1", "summary": "press return (send)", "countdown_s": s}),
+        );
+    };
+    let reply = |id: &str, yes: bool| json!({"confirm_id": id, "approved": yes});
+
+    ask(&mut brain, "k1", 60.0);
+    c.pump(T).unwrap();
+    assert_eq!(c.question().unwrap().confirm_id, "k1");
+    c.answer("other", true).unwrap(); // not a question of the brain: nothing goes out
+    c.answer("k1", true).unwrap();
+    c.answer("k1", false).unwrap(); // already answered
+    assert_eq!(brain.expect("confirm.reply"), reply("k1", true));
+    assert!(c.question().is_none());
+
+    // Its time is over: a yes that comes late is a no, and so is silence.
+    ask(&mut brain, "k2", 0.0);
+    c.pump(T).unwrap();
+    c.answer("k2", true).unwrap();
+    assert_eq!(brain.expect("confirm.reply"), reply("k2", false));
+    ask(&mut brain, "k3", -1.0);
+    c.pump(T).unwrap();
+    c.expire_questions().unwrap();
+    assert_eq!(brain.expect("confirm.reply"), reply("k3", false));
+
+    // The task ended: the brain waits for no answer.
+    ask(&mut brain, "k4", 60.0);
+    brain.say("computer.label.updated", json!({"label": "Paused"}));
+    c.pump(T).unwrap();
+    c.pump(T).unwrap();
+    assert!(c.question().is_none());
+
+    // Stop answers what is open with no, and everything after it.
+    ask(&mut brain, "k5", 60.0);
+    c.pump(T).unwrap();
+    c.stop().unwrap();
+    assert!(c.stopped());
+    assert_eq!(brain.expect("computer.input.nack")["scope"], json!("escape"));
+    assert_eq!(brain.expect("confirm.reply"), reply("k5", false));
+    ask(&mut brain, "k6", 60.0);
+    c.pump(T).unwrap();
+    assert_eq!(brain.expect("confirm.reply"), reply("k6", false));
+}
+
+#[test]
 fn private_background_session_acts_on_the_target_without_the_pointer() {
     let (mut c, mut brain, h) = session(Mode::Background, true);
     h.tree.borrow_mut().extend([

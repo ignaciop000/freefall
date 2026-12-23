@@ -188,6 +188,9 @@ pub struct Client<T: Transport> {
     /// Results not sent yet.
     finished: Vec<CommandResult>,
     stopped: bool,
+    /// Confirmations waiting for the user (`ConfirmPolicy::Ask`), oldest
+    /// first, each with the time after which it is a no.
+    questions: VecDeque<(ConfirmRequest, Instant)>,
     /// The OS user-input monitor (low-level hooks on Windows), polled between
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
@@ -228,6 +231,7 @@ impl<T: Transport> Client<T> {
             wake: None,
             finished: Vec::new(),
             stopped: false,
+            questions: VecDeque::new(),
             monitor: None,
             clicked: None,
             secure_focus: false,
@@ -477,6 +481,7 @@ impl<T: Transport> Client<T> {
                     // nothing stays held; the brain forgets its holds here too.
                     self.queue.clear();
                     self.wake = None;
+                    self.questions.clear(); // nobody waits for these answers now
                     self.release_input();
                 }
                 self.labels.push(l.label.clone());
@@ -489,18 +494,15 @@ impl<T: Transport> Client<T> {
                 self.queue.extend(c.cmds.iter().cloned());
                 self.run_queue()?;
             }
+            BrainEvent::ConfirmRequest(r) if self.cfg.confirm == ConfirmPolicy::Ask && !self.stopped => {
+                // Any number the brain sends: never more than a minute, its own limit.
+                let wait = Duration::try_from_secs_f64(r.countdown_s).unwrap_or_default();
+                let until = Instant::now() + wait.min(Duration::from_secs(60));
+                self.questions.push_back((r.clone(), until));
+            }
             BrainEvent::ConfirmRequest(r) => {
                 let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
-                // The summary is the line asked about: a typed value prints as its length.
-                self.log
-                    .push(without_typed_text(&format!("confirm {:?}: {}", approved, r.summary)));
-                self.send(
-                    ev::CONFIRM_REPLY,
-                    &ConfirmReply {
-                        confirm_id: r.confirm_id.clone(),
-                        approved,
-                    },
-                )?;
+                self.reply(r, approved)?;
             }
             BrainEvent::AxQuery(q) => {
                 // Only the bound target's elements; without one, nothing (no other app is read).
@@ -526,6 +528,45 @@ impl<T: Transport> Client<T> {
                 )?;
             }
             BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
+        }
+        Ok(())
+    }
+
+    fn reply(&mut self, r: &ConfirmRequest, approved: bool) -> Result<(), String> {
+        // The summary is the line asked about: a typed value prints as its length.
+        self.log
+            .push(without_typed_text(&format!("confirm {:?}: {}", approved, r.summary)));
+        self.send(
+            ev::CONFIRM_REPLY,
+            &ConfirmReply {
+                confirm_id: r.confirm_id.clone(),
+                approved,
+            },
+        )
+    }
+
+    /// The confirmation the user should see now.
+    pub fn question(&self) -> Option<&ConfirmRequest> {
+        self.questions.front().map(|(r, _)| r)
+    }
+
+    /// The user's answer to one confirmation. An answer to a question that
+    /// is not open (over, answered, never asked) does nothing; a yes after
+    /// its time is a no.
+    pub fn answer(&mut self, confirm_id: &str, yes: bool) -> Result<(), String> {
+        let Some(i) = self.questions.iter().position(|(r, _)| r.confirm_id == confirm_id) else {
+            return Ok(());
+        };
+        let (r, until) = self.questions.remove(i).expect("found above");
+        self.reply(&r, yes && !self.stopped && Instant::now() < until)
+    }
+
+    /// No answer in time is a no.
+    pub fn expire_questions(&mut self) -> Result<(), String> {
+        let now = Instant::now();
+        while let Some(i) = self.questions.iter().position(|(_, until)| now >= *until) {
+            let (r, _) = self.questions.remove(i).expect("found above");
+            self.reply(&r, false)?;
         }
         Ok(())
     }
@@ -877,10 +918,26 @@ impl<T: Transport> Client<T> {
             Decision::Ignore => return Ok(d),
             Decision::Interrupt => NackScope::UserInput,
             Decision::KillAll => {
-                self.stopped = true;
-                NackScope::Escape
+                self.stop()?;
+                return Ok(d);
             }
         };
+        self.nack(scope)?;
+        Ok(d)
+    }
+
+    /// Stop the session for good: Esc twice, or the Stop button of a window.
+    pub fn stop(&mut self) -> Result<(), String> {
+        self.stopped = true;
+        self.nack(NackScope::Escape)?;
+        for (r, _) in std::mem::take(&mut self.questions) {
+            self.reply(&r, false)?;
+        }
+        Ok(())
+    }
+
+    /// Drop what is in flight, let go of what is held, and tell the brain.
+    fn nack(&mut self, scope: NackScope) -> Result<(), String> {
         let released = self.release_input();
         self.wake = None;
         let cmd_ids: Vec<String> = self.queue.drain(..).map(|c| c.cmd_id).collect();
@@ -898,8 +955,7 @@ impl<T: Transport> Client<T> {
             released,
         };
         self.send(ev::INPUT_NACK, &nack)?;
-        self.send_results()?;
-        Ok(d)
+        self.send_results()
     }
 
     /// `client.state` with the pointer and held keys. `frontmost` is the
