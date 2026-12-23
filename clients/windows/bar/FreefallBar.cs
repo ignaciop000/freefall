@@ -9,7 +9,6 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
-using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -37,7 +36,6 @@ static class Win32
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr p, IntPtr after, string cls, string title);
     [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);
     [DllImport("user32.dll")] public static extern int SetWindowLong(IntPtr h, int i, int v);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
@@ -50,20 +48,8 @@ static class Win32
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
     [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int n);
-    [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
-    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr h, int f, StringBuilder s, ref int n);
-
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
     public static double Scale(Visual v) { var s = PresentationSource.FromVisual(v); return s == null || s.CompositionTarget == null ? 1 : s.CompositionTarget.TransformToDevice.M11; }
-
-    public static string PathOf(uint pid)
-    {
-        IntPtr p = OpenProcess(0x1000, false, pid);
-        if (p == IntPtr.Zero) return null;
-        try { var s = new StringBuilder(1024); int n = s.Capacity; return QueryFullProcessImageName(p, 0, s, ref n) ? s.ToString() : null; }
-        finally { CloseHandle(p); }
-    }
 
     // A job object: when the bar ends, for any reason, the client and its brain end with it.
     [DllImport("kernel32.dll")] static extern IntPtr CreateJobObject(IntPtr a, string n);
@@ -86,18 +72,8 @@ static class Win32
     }
 }
 
-public class AppItem
+static class Desktop
 {
-    public string Exe { get; set; } // null: the whole screen
-    public bool Act; // on the whole screen: use the mouse and keyboard, not only plan
-    public string Name { get; set; }
-    public string Title { get; set; }
-    public IntPtr Window;
-
-    // Windows' own surfaces, and the programs the client refuses to bind to.
-    static readonly HashSet<string> Skip = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
-        "ApplicationFrameHost", "WindowsTerminal", "TextInputHost", "ShellExperienceHost", "StartMenuExperienceHost", "SearchHost" };
-
     static bool OnScreen(IntPtr h)
     {
         int cloaked;
@@ -121,40 +97,6 @@ public class AppItem
         return found;
     }
 
-    // Open windows, front to back. The client uses an app's frontmost window, so each app is listed once.
-    public static List<AppItem> Open()
-    {
-        var found = new List<AppItem>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        uint me = (uint)Process.GetCurrentProcess().Id;
-        Win32.EnumWindows(delegate(IntPtr h, IntPtr l)
-        {
-            if (!OnScreen(h)) return true;
-            var title = new StringBuilder(300);
-            Win32.GetWindowText(h, title, title.Capacity);
-            if (title.Length == 0 || title.ToString() == "Program Manager") return true;
-            IntPtr core = Win32.FindWindowEx(h, IntPtr.Zero, "Windows.UI.Core.CoreWindow", null); // a Store app inside its frame
-            uint pid;
-            Win32.GetWindowThreadProcessId(core != IntPtr.Zero ? core : h, out pid);
-            string path = pid == me ? null : Win32.PathOf(pid);
-            if (path == null) return true;
-            string exe = Path.GetFileNameWithoutExtension(path);
-            if (Skip.Contains(exe) || !seen.Add(exe)) return true;
-            found.Add(new AppItem { Exe = exe, Name = NameOf(path, exe), Title = title.ToString(), Window = h });
-            return true;
-        }, IntPtr.Zero);
-        return found;
-    }
-
-    static string NameOf(string path, string exe)
-    {
-        try
-        {
-            string d = (FileVersionInfo.GetVersionInfo(path).FileDescription ?? "").Trim();
-            return d.Length == 0 || d.Length > 40 || d.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? exe : d; // Notepad calls itself Notepad.exe
-        }
-        catch (Exception) { return exe; }
-    }
 }
 
 // One run of freefall-windows.exe --ui: one JSON object per line, both ways.
@@ -176,15 +118,12 @@ class Worker
         }
     }
 
-    public static string Arguments(AppItem where)
-    {
-        // A file name holds no quote and no backslash, so quoting it is enough. The task goes through stdin.
-        return "--ui --seconds 600 " + (where.Exe != null ? "--mode background --private \"" + where.Exe + "\"" : where.Act ? "--mode drive" : "--mode dry-run");
-    }
+    // The task goes through stdin.
+    public const string Arguments = "--ui --seconds 600 --mode drive";
 
-    public void Start(string task, AppItem where, Dispatcher ui)
+    public void Start(string task, Dispatcher ui)
     {
-        p.StartInfo = new ProcessStartInfo(Client, Arguments(where)) {
+        p.StartInfo = new ProcessStartInfo(Client, Arguments) {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
         p.Start();
@@ -357,24 +296,20 @@ class Drop
 public class Bar : Application
 {
     const string Hint = "Ask Freefall to do something";
-    static readonly AppItem PlanOnly = new AppItem { Name = "Plan only", Title = "Looks at the whole screen and shows the steps. Clicks and types nothing" };
-    static readonly AppItem WholeScreen = new AppItem { Name = "Whole screen", Act = true, Title = "Uses your mouse and keyboard in any window. Asks you before each task" };
 
     Window win;
     TextBox task;
-    TextBlock hint, step, target, note, askWhat, askWhy, askSecs, result, about;
-    Button go, mic, stop, chip, yes, no, hide;
-    FrameworkElement idleRow, runRow, pickPanel, askPanel, resultPanel;
-    ListBox apps;
+    TextBlock hint, step, askWhat, askWhy, askSecs, result;
+    Button go, mic, stop, yes, no, hide;
+    FrameworkElement idleRow, runRow, askPanel, resultPanel;
     Forms.NotifyIcon tray;
     readonly DispatcherTimer tick = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
-    AppItem picked = PlanOnly;
     IntPtr hwnd, before; // the bar, and the window you were in before it
     Worker run;
     Drop drop;
     string askId, lastLog = "";
     bool refused; // you said no to a step, which ends the task
-    readonly List<string> steps = new List<string>(), said = new List<string>();
+    readonly List<string> said = new List<string>();
     DateTime askSince, askEnds = DateTime.MaxValue, began, killAt = DateTime.MaxValue;
     static int showMe;
     const int NoActivate = 0x08000000; // WS_EX_NOACTIVATE
@@ -395,14 +330,13 @@ public class Bar : Application
         {
             var b = new SolidColorBrush((Color)ColorConverter.ConvertFromString(dark ? night : day)); b.Freeze(); Resources[key] = b;
         };
-        set("Bg", "#1D1F26", "#FFFFFF"); set("Line", "#40FFFFFF", "#3315171C"); set("Hover", "#1AF3F4F7", "#1215171C"); set("Pick", "#3A2620", "#FFF3EE");
+        set("Bg", "#1D1F26", "#FFFFFF"); set("Line", "#40FFFFFF", "#3315171C"); set("Hover", "#1AF3F4F7", "#1215171C");
         set("Text", "#F3F4F7", "#15171C"); set("Muted", "#B4B9C4", "#50555F"); set("Action", "#C93C12", "#C93C12");
         win = (Window)XamlReader.Parse(Xaml);
-        task = Get<TextBox>("Task"); hint = Get<TextBlock>("Hint"); step = Get<TextBlock>("Step"); target = Get<TextBlock>("TargetName"); note = Get<TextBlock>("Note"); about = Get<TextBlock>("About");
+        task = Get<TextBox>("Task"); hint = Get<TextBlock>("Hint"); step = Get<TextBlock>("Step");
         askWhat = Get<TextBlock>("AskWhat"); askWhy = Get<TextBlock>("AskWhy"); askSecs = Get<TextBlock>("AskSecs"); result = Get<TextBlock>("Result");
-        go = Get<Button>("Go"); mic = Get<Button>("Mic"); stop = Get<Button>("Stop"); chip = Get<Button>("Target"); yes = Get<Button>("Yes"); no = Get<Button>("No"); hide = Get<Button>("Hide");
-        idleRow = Get<FrameworkElement>("IdleRow"); runRow = Get<FrameworkElement>("RunRow"); pickPanel = Get<FrameworkElement>("PickPanel"); askPanel = Get<FrameworkElement>("AskPanel"); resultPanel = Get<FrameworkElement>("ResultPanel");
-        apps = Get<ListBox>("Apps");
+        go = Get<Button>("Go"); mic = Get<Button>("Mic"); stop = Get<Button>("Stop"); yes = Get<Button>("Yes"); no = Get<Button>("No"); hide = Get<Button>("Hide");
+        idleRow = Get<FrameworkElement>("IdleRow"); runRow = Get<FrameworkElement>("RunRow"); askPanel = Get<FrameworkElement>("AskPanel"); resultPanel = Get<FrameworkElement>("ResultPanel");
         hint.Text = Hint;
 
         win.SourceInitialized += delegate
@@ -419,9 +353,6 @@ public class Bar : Application
         win.PreviewKeyDown += Keys;
         Get<FrameworkElement>("Edge").MouseLeftButtonDown += delegate { if (!FromFreefall()) win.DragMove(); };
         task.TextChanged += delegate { Show(hint, task.Text.Length == 0); Show(resultPanel, false); go.IsEnabled = task.Text.Trim().Length > 0; };
-        chip.Click += delegate { if (FromFreefall()) return; Show(pickPanel, pickPanel.Visibility != Visibility.Visible); if (pickPanel.Visibility == Visibility.Visible) ListApps(); };
-        apps.PreviewMouseLeftButtonUp += delegate { if (!FromFreefall()) Choose(apps.SelectedItem as AppItem); };
-        apps.KeyDown += delegate(object s, KeyEventArgs e) { if (e.Key == Key.Enter) { e.Handled = true; Choose(apps.SelectedItem as AppItem); } };
         go.Click += delegate { if (!FromFreefall()) Begin(); };
         // Stop takes the place of Start, so a double click on Start must not stop.
         stop.Click += delegate { if (!FromFreefall() && (DateTime.Now - began).TotalSeconds > 0.6) StopRun(); };
@@ -430,24 +361,19 @@ public class Bar : Application
         yes.Click += delegate { Reply(true); };
         no.Click += delegate { Reply(false); };
         tick.Tick += delegate { Tick(); };
-        Choose(PlanOnly);
     }
 
     void Keys(object s, KeyEventArgs e)
     {
         if (Running) return; // Esc twice is the client's own stop
-        if (e.Key == Key.Escape) { e.Handled = true; if (pickPanel.Visibility == Visibility.Visible) Show(pickPanel, false); else HideBar(); }
+        if (e.Key == Key.Escape) { e.Handled = true; HideBar(); }
         else if (e.Key == Key.Enter && task.IsKeyboardFocused && Keyboard.Modifiers != ModifierKeys.Shift) { e.Handled = true; if (go.IsEnabled) Begin(); }
     }
 
     public void ShowBar()
     {
         IntPtr front = Win32.GetForegroundWindow();
-        if (!Running && front != hwnd)
-        {
-            before = front;
-            if (!win.IsVisible) Choose(AppItem.Open().Find(delegate(AppItem a) { return a.Window == front; }) ?? PlanOnly); // the app you are in
-        }
+        if (!Running && front != hwnd) before = front;
         bool first = double.IsNaN(win.Left);
         win.ShowActivated = !Running;
         win.Show();
@@ -465,30 +391,10 @@ public class Bar : Application
 
     void HideBar()
     {
-        Show(pickPanel, false); Show(resultPanel, false);
+        Show(resultPanel, false);
         bool active = win.IsActive;
         win.Hide();
         if (active && before != IntPtr.Zero) Win32.SetForegroundWindow(before);
-    }
-
-    void ListApps()
-    {
-        var open = AppItem.Open();
-        open.Insert(0, PlanOnly);
-        open.Insert(1, WholeScreen);
-        apps.ItemsSource = open;
-        apps.SelectedItem = open.Find(delegate(AppItem a) { return a.Exe == picked.Exe && a.Act == picked.Act; });
-    }
-
-    void Choose(AppItem a)
-    {
-        if (a == null) return;
-        picked = a;
-        target.Text = a.Name;
-        note.Text = a.Act ? "uses your mouse and keyboard" : a.Exe == null ? "nothing is clicked" : "sees and uses only this app";
-        about.Text = a.Act ? "Freefall sees your main display and works in any window with your mouse and keyboard. It asks before each task and before risky steps. Press Esc twice to stop it." : a.Exe == null ? PlanOnly.Title + "." : "Freefall sees only " + a.Name + ", works in it in the background and asks before risky steps. Your mouse stays yours.";
-        Show(pickPanel, false);
-        if (win.IsVisible) task.Focus();
     }
 
     void Speak() // Windows voice typing (Win+H) writes into the task box
@@ -505,19 +411,19 @@ public class Bar : Application
         string text = task.Text.Trim();
         if (Running || text.Length == 0) return;
         if (!File.Exists(Worker.Client)) { Finish(false, "The Freefall client is missing: " + Worker.Client); return; }
-        steps.Clear(); said.Clear(); lastLog = ""; askId = null; refused = false; killAt = DateTime.MaxValue; began = DateTime.Now;
+        said.Clear(); lastLog = ""; askId = null; refused = false; killAt = DateTime.MaxValue; began = DateTime.Now;
         step.Text = "Starting"; stop.IsEnabled = true;
-        Show(idleRow, false); Show(chip, false); Show(pickPanel, false); Show(resultPanel, false); CloseAsk(); Show(runRow, true);
+        Show(idleRow, false); Show(resultPanel, false); CloseAsk(); Show(runRow, true);
         Win32.SetWindowDisplayAffinity(hwnd, 0x11); // leave the bar out of screenshots while it works
         // Its buttons then work without taking the focus from the window Freefall types in.
         Win32.SetWindowLong(hwnd, -20, Win32.GetWindowLong(hwnd, -20) | NoActivate);
-        IntPtr back = picked.Exe != null ? picked.Window : AppItem.Behind();
+        IntPtr back = Desktop.Behind();
         if (back != IntPtr.Zero) Win32.SetForegroundWindow(back);
         var worker = run = new Worker();
         worker.Message += delegate(Dictionary<string, object> m) { if (run == worker) Handle(m); };
         worker.Exited += delegate { if (run == worker) Finish(false, lastLog.Length > 0 ? lastLog : "Freefall ended without saying why."); };
         tick.Start();
-        try { worker.Start(text, picked, Dispatcher); }
+        try { worker.Start(text, Dispatcher); }
         catch (Exception e) { Finish(false, "Freefall could not start: " + e.Message); }
     }
 
@@ -531,7 +437,7 @@ public class Bar : Application
             case "log": if (text.Trim().Length > 0) lastLog = text.Trim(); break;
             case "status": if (askId == null) step.Text = text; break;
             case "step":
-                steps.Add(text); step.Text = text;
+                step.Text = text;
                 object x, y;
                 if (m.TryGetValue("x", out x) && m.TryGetValue("y", out y)) { if (drop == null) drop = new Drop(); drop.Go(Convert.ToDouble(x), Convert.ToDouble(y)); }
                 break;
@@ -572,7 +478,6 @@ public class Bar : Application
         askId = null;
         CloseAsk();
         step.Text = "Working";
-        if (picked.Window != IntPtr.Zero && picked.Exe != null) Win32.SetForegroundWindow(picked.Window);
     }
 
     void StopRun()
@@ -599,15 +504,14 @@ public class Bar : Application
         askId = null;
         Win32.SetWindowDisplayAffinity(hwnd, 0);
         Win32.SetWindowLong(hwnd, -20, Win32.GetWindowLong(hwnd, -20) & ~NoActivate);
-        // What Freefall said, or in a plan the steps it would take.
+        // What Freefall said.
         var lines = new List<string>();
         if (!ok) lines.Add(refused ? "Stopped: you said no." : text);
         lines.AddRange(said);
-        if (picked.Exe == null && !picked.Act && steps.Count > 0) { lines.Add("Steps it would take:"); lines.AddRange(steps.Select(delegate(string s) { return "  " + s; })); }
         if (lines.Count == 0) lines.Add("Done.");
         if (ok) task.Text = ""; // after a failure it stays, to try again
         result.Text = string.Join("\n", lines);
-        Show(runRow, false); CloseAsk(); Show(idleRow, true); Show(chip, true); Show(resultPanel, true);
+        Show(runRow, false); CloseAsk(); Show(idleRow, true); Show(resultPanel, true);
         Reveal();
     }
 
@@ -654,14 +558,6 @@ public class Bar : Application
         </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style x:Key='Main' TargetType='Button' BasedOn='{StaticResource Plain}'><Setter Property='Foreground' Value='White'/><Setter Property='Background' Value='{DynamicResource Action}'/></Style>
-    <Style TargetType='ListBoxItem'>
-      <Setter Property='Template'><Setter.Value><ControlTemplate TargetType='ListBoxItem'>
-        <Border x:Name='b' Background='Transparent' CornerRadius='9' Padding='8,5'><ContentPresenter/></Border>
-        <ControlTemplate.Triggers>
-          <Trigger Property='IsMouseOver' Value='True'><Setter TargetName='b' Property='Background' Value='{DynamicResource Hover}'/></Trigger>
-          <Trigger Property='IsSelected' Value='True'><Setter TargetName='b' Property='Background' Value='{DynamicResource Pick}'/></Trigger>
-        </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
-    </Style>
   </Window.Resources>
   <StackPanel Margin='10'>
     <Grid>
@@ -694,14 +590,6 @@ public class Bar : Application
     <Button x:Name='Hide' Style='{StaticResource Plain}' Background='{DynamicResource Bg}' BorderBrush='{DynamicResource Line}' Width='20' Height='20' Padding='0' Margin='0,-6,-5,0' HorizontalAlignment='Right' VerticalAlignment='Top' Focusable='False'
       AutomationProperties.Name='Hide' ToolTip='Hide. Ctrl+Alt+F or the icon by the clock brings it back'><Path Data='M0,0 L7,7 M7,0 L0,7' Stroke='{DynamicResource Text}' StrokeThickness='1.5'/></Button>
     </Grid>
-    <Button x:Name='Target' Style='{StaticResource Plain}' Background='{DynamicResource Bg}' BorderBrush='{DynamicResource Line}' Padding='11,4' FontSize='12.5' HorizontalAlignment='Center' Margin='0,7,0,0' AutomationProperties.Name='Where Freefall may work'>
-      <StackPanel Orientation='Horizontal'><TextBlock x:Name='TargetName' MaxWidth='170' TextTrimming='CharacterEllipsis' FontWeight='SemiBold'/><TextBlock x:Name='Note' Foreground='{DynamicResource Muted}' Margin='6,0,0,0'/>
-        <Path Data='M0,0 L3.5,3.5 L7,0' Stroke='{DynamicResource Muted}' StrokeThickness='1.5' Margin='7,2,0,0' VerticalAlignment='Center'/></StackPanel></Button>
-    <Border x:Name='PickPanel' Visibility='Collapsed' Margin='0,7,0,0' CornerRadius='14' Padding='4' " + Panel + @"><StackPanel>
-      <ListBox x:Name='Apps' AutomationProperties.Name='Apps' MaxHeight='250' Background='Transparent' BorderThickness='0' ScrollViewer.HorizontalScrollBarVisibility='Disabled'>
-        <ListBox.ItemTemplate><DataTemplate><StackPanel><TextBlock Text='{Binding Name}' Foreground='{DynamicResource Text}'/><TextBlock Text='{Binding Title}' FontSize='12' TextTrimming='CharacterEllipsis' Foreground='{DynamicResource Muted}'/></StackPanel></DataTemplate></ListBox.ItemTemplate>
-      </ListBox>
-      <TextBlock x:Name='About' TextWrapping='Wrap' FontSize='12.5' Foreground='{DynamicResource Muted}' Margin='10,7'/></StackPanel></Border>
     <Border x:Name='AskPanel' Visibility='Collapsed' Margin='0,7,0,0' CornerRadius='16' Padding='14,12' " + Panel + @"><StackPanel>
       <ScrollViewer MaxHeight='220' VerticalScrollBarVisibility='Auto'><TextBlock x:Name='AskWhat' TextWrapping='Wrap' FontWeight='SemiBold'/></ScrollViewer>
       <TextBlock x:Name='AskWhy' TextWrapping='Wrap' FontSize='13' Margin='0,4,0,0' Foreground='{DynamicResource Muted}'/>

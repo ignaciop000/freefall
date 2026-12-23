@@ -15,8 +15,8 @@ SOURCE = (BAR / "FreefallBar.cs").read_text("utf-8")
 CSC = Path(os.environ.get("WINDIR", ""), "Microsoft.NET/Framework64/v4.0.30319/csc.exe")
 
 
-def test_it_starts_the_client_in_known_modes_and_gives_no_consent_itself():
-    assert re.findall(r"--mode [\w-]+", SOURCE) == ["--mode background", "--mode drive", "--mode dry-run"]
+def test_it_starts_the_client_in_drive_mode_and_gives_no_consent_itself():
+    assert re.findall(r"--mode [\w-]+", SOURCE) == ["--mode drive"]
     # The task goes through stdin and the consent is the user's to give.
     assert "--yes" not in SOURCE and "--text" not in SOURCE
     assert "--show-password-managers" not in SOURCE

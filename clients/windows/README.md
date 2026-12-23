@@ -96,24 +96,19 @@ a new session there.
 for the same client: type a task and press Enter. Ctrl+Alt+F opens and hides
 it. The microphone button opens Windows voice typing (Win+H).
 
-- **One app** (it starts with the app you were in): Background mode with
-  `--private`. Freefall sees and uses only that app, and risky steps ask with
-  Yes and No buttons. No answer in 60 seconds is a no.
-- **Plan only**: dry run on the whole screen. It shows the steps, nothing is
-  clicked.
-- **Whole screen**: Drive mode on the main display. Freefall uses your mouse and
-  keyboard in any window, and can read anything on that display. It asks before
-  every task, and risky steps ask as above. Esc twice stops it, except while a
-  window running as administrator has focus; so does moving the mouse while it
-  acts. It can open apps from
-  the Start menu, and folders (`open`), but no consoles.
+It works on the whole screen, in Drive mode on the main display: Freefall uses
+your mouse and keyboard in any window, and can read anything on that display. It
+asks before every task, and risky steps ask with Yes and No buttons; no answer
+in 60 seconds is a no. Esc twice stops it, except while a window running as
+administrator has focus; so does moving the mouse while it acts. It can open
+apps from the Start menu, and folders (`open`), but no consoles. For a plan
+without clicks, or for one app only, use `freefall-windows` in a terminal.
 
 The round button at its corner hides it; a running task goes on. The bar comes
 back, without taking the focus, when the task asks something or ends, and with
 Ctrl+Alt+F or its icon by the clock. `bar/Freefall.ico` is the macOS app's icon.
 
-An orange drop flies to where each step lands, in every mode: in a plan it shows
-where Freefall would click. It only draws. Clicks pass through it, screenshots
+An orange drop flies to where each step lands. It only draws. Clicks pass through it, screenshots
 leave it out, and it goes a moment after the task ends.
 
 It holds no rules: it starts `freefall-windows --ui`, which writes one JSON
