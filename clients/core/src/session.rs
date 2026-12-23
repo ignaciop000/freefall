@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::backend::{AxAction, Backends};
+use crate::backend::{AxAction, Backends, OpenTarget};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
 use crate::owner;
@@ -137,6 +137,7 @@ const KEEP_FRAMES: usize = 16;
 /// How long Drive waits after an answer in the window before it acts.
 const SETTLE: Duration = Duration::from_millis(700);
 const KEEP_TABLES: usize = 8;
+const NO_LAUNCHER: &str = "bad_command: this client cannot open apps or folders yet";
 
 const POINTER_REFUSAL_HINT: &str =
     "Background pointer input refused. Check that the requested point is inside the target window and unobstructed.";
@@ -814,20 +815,57 @@ impl<T: Transport> Client<T> {
         Ok(strongest)
     }
 
-    /// `open "name"`: no input events. A session with a target app opens only
-    /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; the clients
-    /// have no launcher yet, so acting says so instead of acknowledging it.
-    fn open(&self, name: &str) -> Result<Value, String> {
-        let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
-        if let CaptureScope::Private { name: target, .. } = &self.cfg.scope
-            && app(name) != app(target)
+    /// `open "name"`: no input events. Dry-run looks the name up and opens
+    /// nothing. A Private session is bound to one running process: `open` can
+    /// only bring that one forward, and never says what else is installed.
+    fn open(&mut self, name: &str) -> Result<Value, String> {
+        let dry_run = self.cfg.mode == Mode::DryRun;
+        if let CaptureScope::Private {
+            binding, name: target, ..
+        } = &self.cfg.scope
         {
-            return Err("off_target_app".into());
+            let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
+            if app(name) != app(target) && !self.b.launcher.as_ref().is_some_and(|l| l.is_named(*binding, name)) {
+                return Err("off_target_app".into());
+            }
+            return match (self.cfg.mode, &mut self.b.launcher) {
+                (Mode::DryRun, _) => Ok(json!({ "via": "dry-run", "open": "app" })),
+                (Mode::Background, _) if self.b.probe.start_time(binding.pid) != Some(binding.start_time) => {
+                    Err("no_target_app".into())
+                }
+                (Mode::Background, _) => Ok(json!({ "via": "noop", "open": "app" })), // it runs; the user keeps the focus
+                (Mode::Drive, Some(l)) => l
+                    .bring_forward(*binding)
+                    .map(|_| json!({ "via": "workspace", "open": "app" })),
+                (Mode::Drive, None) => Err(NO_LAUNCHER.into()),
+                (Mode::Guide, _) => Err("bad_command: guide mode never acts".into()), // refused before this already
+            };
         }
-        if self.cfg.mode == Mode::DryRun {
-            return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
+        let Some(launcher) = &self.b.launcher else {
+            return if dry_run {
+                Ok(json!({ "via": "dry-run", "planned": ["open"] }))
+            } else {
+                Err(NO_LAUNCHER.into())
+            };
+        };
+        let target = launcher.resolve(name)?;
+        let kind = match target {
+            OpenTarget::App { .. } => "app",
+            OpenTarget::Folder { .. } => "folder",
+        };
+        if dry_run {
+            return Ok(json!({ "via": "dry-run", "open": kind }));
         }
-        Err("bad_command: this client cannot open apps or folders yet".into())
+        // Looking a name up can take a while: the user may have said stop.
+        if self.poll_user()? != Decision::Ignore {
+            return Err("bad_command: interrupted by the user".into());
+        }
+        // Another window may be in front from here on, even after an error: what
+        // an earlier click told about the focus no longer holds.
+        self.clicked = None;
+        self.secure_focus = false;
+        self.b.launcher.as_mut().ok_or(NO_LAUNCHER)?.open(&target)?;
+        Ok(json!({ "via": "workspace", "open": kind }))
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {

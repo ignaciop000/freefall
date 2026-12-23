@@ -204,6 +204,9 @@ def test_recoverable_table_and_prompts():
     assert recoverable("background_focus: x", "drive") is None  # never in Drive: fail closed
     # but for the refusal that comes before any input goes out
     assert recoverable("hidden_window: x", "drive") == RECOVERY_HINTS["hidden_window"]
+    # A name that opened nothing is no reason to end the task: no key or click went out.
+    for error in ("open_not_found", "open_ambiguous: more than one app has that name", "open_blocked", "open_timeout"):
+        assert recoverable(error, "drive") == RECOVERY_HINTS[error.split(":")[0]]
     for mode in ("drive", "guide"):
         assert recoverable("no_target_app", mode) is None
     for error in ("stale_target", "open_failed", "", None, "deny"):

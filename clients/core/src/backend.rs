@@ -97,10 +97,38 @@ pub trait Input {
     }
 }
 
+/// What `open "name"` means on this machine.
+#[derive(Debug, Clone, PartialEq)]
+pub enum OpenTarget {
+    /// `id` is what the launcher starts (None: it only runs already). `exe` is
+    /// the program its windows belong to, when known.
+    App {
+        id: Option<String>,
+        exe: Option<String>,
+    },
+    Folder {
+        path: String,
+    },
+}
+
+pub trait Launcher {
+    /// Looks the name up and opens nothing. Errors: open_not_found,
+    /// open_timeout, or why the name is not clear.
+    fn resolve(&self, name: &str) -> Result<OpenTarget, String>;
+    /// Open it, or bring it forward when it already runs.
+    fn open(&mut self, target: &OpenTarget) -> Result<(), String>;
+    /// Private mode: whether `name` means the app this very process runs.
+    fn is_named(&self, target: TargetBinding, name: &str) -> bool;
+    /// Private mode: bring this very process forward. Never starts another.
+    fn bring_forward(&mut self, target: TargetBinding) -> Result<(), String>;
+}
+
 /// Every OS seam a client needs, boxed so the session is OS-neutral.
 pub struct Backends {
     pub capture: Box<dyn Capture>,
     pub ax: Box<dyn Accessibility>,
     pub input: Box<dyn Input>,
     pub probe: Box<dyn ProcessProbe>,
+    /// None: this client cannot open apps or folders yet.
+    pub launcher: Option<Box<dyn Launcher>>,
 }

@@ -14,6 +14,8 @@
 //!   element lines and posted window messages for raw lines in background
 //!   mode, never moving the pointer ([`background`]); SendInput tagged with
 //!   EVENT_TAG only in drive mode, refused while a modifier is held ([`keys`]).
+//! - open: `open "name"` starts an app from the Start menu's app list, brings a
+//!   running one forward, or shows a folder in Explorer ([`open`], `win::open`).
 //! - user monitor: low-level keyboard and mouse hooks; Esc twice stops
 //!   everything, user input takes over ([`hooks`], `win::monitor`).
 //!
@@ -26,6 +28,7 @@ pub mod brain;
 pub mod frame;
 pub mod hooks;
 pub mod keys;
+pub mod open;
 pub mod uia;
 pub mod winlist;
 

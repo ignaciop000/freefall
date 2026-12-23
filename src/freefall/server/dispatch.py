@@ -384,6 +384,11 @@ RECOVERY_HINTS = {
     "inside one of its windows first; system-wide shortcuts such as Spotlight do not work here.",
     "open_not_found": "no app or folder has that name on this computer. Use the exact app name, or do the job "
     "in an app that is already open.",
+    "open_ambiguous": "more than one app has that name. Use the full name as the Start menu shows it, or click it.",
+    "open_blocked": "Freefall does not open consoles, script hosts or the registry editor. Do the task in another app, "
+    "or tell the user with say that this needs one.",
+    "open_timeout": "it did not come to the front in time, and may still be opening. Look at the screenshot: if its "
+    "window is there, click it; otherwise wait 2000.",
     "off_target_app": "this session is limited to one app, so another app or a folder cannot be opened. Do the "
     "task inside the shared app, or tell the user with say what you need them to share.",
     "element_disabled": "that element is disabled right now. Look at the screenshot for what must happen first.",
@@ -395,6 +400,8 @@ RECOVERY_HINTS = {
     "hidden_window": "a window that is not in the screenshot (the Freefall bar or a password manager) covers that "
     "spot or has the keyboard. Nothing was sent. Reach it another way, or ask the user with say to move that window.",
 }
+# In Drive only refusals that sent no click and no key.
+DRIVE_RECOVERIES = frozenset({"hidden_window", "open_not_found", "open_ambiguous", "open_blocked", "open_timeout"})
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
 
@@ -410,10 +417,10 @@ def recoverable(error, mode):
     """The planner hint for a client refusal it may recover from, else None."""
     if not isinstance(error, str):
         return None
-    # In Drive only the refusal made before any input went out.
-    if mode not in ("background", "dry-run") and not (mode == "drive" and error.startswith("hidden_window")):
+    code = error.split(":")[0].strip()
+    if mode not in ("background", "dry-run") and not (mode == "drive" and code in DRIVE_RECOVERIES):
         return None
-    return RECOVERY_HINTS.get(error.split(":")[0].strip())
+    return RECOVERY_HINTS.get(code)
 
 
 def client_to_session(at, frame):

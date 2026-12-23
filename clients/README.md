@@ -19,7 +19,7 @@ The Windows client's real backends, its fixture app, end-to-end test and MSI
 packaging: `windows/README.md`.
 
 Every test runs on any OS: the OS seams (`core/src/backend.rs`: capture,
-accessibility, input, process identity) have fakes (`core/src/fakes.rs`) that
+accessibility, input, process identity, opening apps) have fakes (`core/src/fakes.rs`) that
 never capture the real screen or touch the real pointer or keyboard. The
 end-to-end tests start the brain with the scripted fake model
 (`scripts/fake_brain.py`, loopback only, no key) when `FREEFALL_PYTHON` points

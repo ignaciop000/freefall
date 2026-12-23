@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input};
+use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input, Launcher, OpenTarget};
 use crate::plan::{Held, PlannedEvent};
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
@@ -204,6 +204,36 @@ impl ProcessProbe for FakeProbe {
     }
 }
 
+/// Knows a fixed set of names and records what it opened. In Private mode the
+/// target is called "Fixture".
+#[derive(Default)]
+pub struct FakeLauncher {
+    pub known: Vec<(&'static str, OpenTarget)>,
+    pub opened: Rc<RefCell<Vec<OpenTarget>>>,
+    pub forward: Rc<RefCell<Vec<TargetBinding>>>,
+}
+
+impl Launcher for FakeLauncher {
+    fn resolve(&self, name: &str) -> Result<OpenTarget, String> {
+        self.known
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, t)| t.clone())
+            .ok_or("open_not_found".into())
+    }
+    fn open(&mut self, target: &OpenTarget) -> Result<(), String> {
+        self.opened.borrow_mut().push(target.clone());
+        Ok(())
+    }
+    fn is_named(&self, _target: TargetBinding, name: &str) -> bool {
+        name == "Fixture"
+    }
+    fn bring_forward(&mut self, target: TargetBinding) -> Result<(), String> {
+        self.forward.borrow_mut().push(target);
+        Ok(())
+    }
+}
+
 /// Handles to inspect the fakes after they are boxed into `Backends`.
 pub struct FakeHandles {
     pub grabs: Rc<RefCell<u32>>,
@@ -263,6 +293,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
             ax: Box::new(ax),
             input: Box::new(input),
             probe: Box::new(probe),
+            launcher: None,
         },
         handles,
     )

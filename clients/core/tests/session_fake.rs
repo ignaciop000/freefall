@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use freefall_client_core::backend::{AxAction, Input};
+use freefall_client_core::backend::{AxAction, Input, Launcher, OpenTarget};
 use freefall_client_core::fakes::{self, FakeHandles};
 use freefall_client_core::media;
 use freefall_client_core::plan::PlannedEvent;
@@ -55,13 +55,31 @@ fn session(mode: Mode, private: bool) -> (Client<MemTransport>, Brain, FakeHandl
     session_with(mode, private, |_| {})
 }
 
+fn session_opening(
+    mode: Mode,
+    private: bool,
+    launcher: impl Launcher + 'static,
+) -> (Client<MemTransport>, Brain, FakeHandles) {
+    session_full(mode, private, Some(Box::new(launcher)), |_| {})
+}
+
 fn session_with(
     mode: Mode,
     private: bool,
     tweak: impl FnOnce(&mut ClientConfig),
 ) -> (Client<MemTransport>, Brain, FakeHandles) {
+    session_full(mode, private, None, tweak)
+}
+
+fn session_full(
+    mode: Mode,
+    private: bool,
+    launcher: Option<Box<dyn Launcher>>,
+    tweak: impl FnOnce(&mut ClientConfig),
+) -> (Client<MemTransport>, Brain, FakeHandles) {
     let (client_end, brain_end) = mem_pair();
-    let (backends, handles) = fakes::backends(private.then_some(APP));
+    let (mut backends, handles) = fakes::backends(private.then_some(APP));
+    backends.launcher = launcher;
     let mut cfg = ClientConfig::new("freefall-test/0.1");
     cfg.mode = mode;
     if private {
@@ -909,20 +927,113 @@ fn a_failed_post_releases_and_so_do_release_all_and_exit() {
 }
 
 #[test]
-fn open_is_planned_in_dry_run_and_never_leaves_the_target() {
-    let open = |name: &str, mode: &str| json!([{"cmd_id": "c1", "line": format!("open \"{name}\""), "frame_seq": 1, "mode": mode}]);
+fn open_without_a_launcher_is_planned_in_dry_run_only() {
     let (mut c, mut brain, _) = session(Mode::DryRun, false);
-    let r = command(&mut brain, &mut c, open("Notepad", "dry-run"));
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c1", "line": "open \"Notepad\""}]),
+    );
     assert_eq!(r[0]["observed"], json!({"via": "dry-run", "planned": ["open"]}));
-    let (mut c, mut brain, h) = session(Mode::Background, true);
-    let r = command(&mut brain, &mut c, open("Notepad", "background"));
-    assert_eq!(r[0]["error"], json!("off_target_app"));
-    let r = command(&mut brain, &mut c, open("fixtureapp.exe", "background"));
+    let (mut c, mut brain, h) = drive_session();
+    let r = command(&mut brain, &mut c, json!([cmd("c1", "open \"Notepad\"")]));
     assert_eq!(
         r[0]["error"],
         json!("bad_command: this client cannot open apps or folders yet")
     );
     assert!(h.posted.borrow().is_empty());
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    let open = json!([{"cmd_id": "c1", "line": "open \"FixtureApp\"", "mode": "background"}]);
+    let r = command(&mut brain, &mut c, open.clone());
+    assert_eq!(
+        r[0]["observed"],
+        json!({"via": "noop", "open": "app"}),
+        "it already runs"
+    );
+    h.alive.borrow_mut().clear();
+    let r = command(&mut brain, &mut c, open);
+    assert_eq!(r[0]["error"], json!("no_target_app"), "until it has exited");
+}
+
+#[test]
+fn escape_twice_while_a_name_is_looked_up_opens_nothing() {
+    let notepad = OpenTarget::App {
+        id: Some("Np".into()),
+        exe: None,
+    };
+    let launcher = fakes::FakeLauncher {
+        known: vec![("Notepad", notepad)],
+        ..Default::default()
+    };
+    let opened = launcher.opened.clone();
+    let (mut c, mut brain, _) = session_opening(Mode::Drive, false, launcher);
+    c.cfg.drive_consent = true;
+    c.set_user_monitor(monitor(vec![vec![], vec![esc(1.0), esc(1.2)]]));
+    brain.say("computer.commands", json!({"cmds": [cmd("c1", "open \"Notepad\"")]}));
+    c.pump(T).unwrap();
+    while brain.next().0 != "computer.command.results" {}
+    assert!(c.stopped());
+    assert!(opened.borrow().is_empty());
+}
+
+#[test]
+fn open_goes_to_the_launcher_and_stays_on_the_target() {
+    let notepad = OpenTarget::App {
+        id: Some("Np".into()),
+        exe: None,
+    };
+    let downloads = OpenTarget::Folder { path: r"C:\d".into() };
+    let run = |mode: Mode, private: bool, name: &str| {
+        let launcher = fakes::FakeLauncher {
+            known: vec![("Notepad", notepad.clone()), ("Downloads", downloads.clone())],
+            ..Default::default()
+        };
+        let (opened, forward) = (launcher.opened.clone(), launcher.forward.clone());
+        let (mut c, mut brain, _) = session_opening(mode, private, launcher);
+        c.cfg.drive_consent = true;
+        let line = format!("open \"{name}\"");
+        let r = command(
+            &mut brain,
+            &mut c,
+            json!([{"cmd_id": "c1", "line": line, "mode": mode.as_str()}]),
+        );
+        let key = if r[0]["ok"] == json!(true) { "observed" } else { "error" };
+        (r[0][key].clone(), opened.take(), forward.take())
+    };
+    let said = |via: &str, kind: &str| json!({"via": via, "open": kind});
+    assert_eq!(
+        run(Mode::DryRun, false, "Notepad"),
+        (said("dry-run", "app"), vec![], vec![])
+    );
+    assert_eq!(
+        run(Mode::DryRun, false, "Nope"),
+        (json!("open_not_found"), vec![], vec![])
+    );
+    assert_eq!(
+        run(Mode::Drive, false, "Notepad"),
+        (said("workspace", "app"), vec![notepad.clone()], vec![])
+    );
+    assert_eq!(
+        run(Mode::Drive, false, "Downloads"),
+        (said("workspace", "folder"), vec![downloads.clone()], vec![])
+    );
+    for private in [false, true] {
+        let refused = json!("bad_command: guide mode never acts");
+        assert_eq!(run(Mode::Guide, private, "Fixture"), (refused, vec![], vec![]));
+    }
+    // Private mode starts nothing: the target already runs.
+    for name in ["Fixture", "fixtureapp.exe"] {
+        assert_eq!(run(Mode::DryRun, true, name), (said("dry-run", "app"), vec![], vec![]));
+        assert_eq!(run(Mode::Background, true, name), (said("noop", "app"), vec![], vec![]));
+        assert_eq!(
+            run(Mode::Drive, true, name),
+            (said("workspace", "app"), vec![], vec![APP])
+        );
+    }
+    for name in ["Notepad", "Downloads", "Nope"] {
+        let refused = (json!("off_target_app"), vec![], vec![]);
+        assert_eq!(run(Mode::Drive, true, name), refused, "{name}");
+    }
 }
 
 #[test]
