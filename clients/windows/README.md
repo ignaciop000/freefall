@@ -112,6 +112,10 @@ The round button at its corner hides it; a running task goes on. The bar comes
 back, without taking the focus, when the task asks something or ends, and with
 Ctrl+Alt+F or its icon by the clock. `bar/Freefall.ico` is the macOS app's icon.
 
+An orange drop flies to where each step lands, in every mode: in a plan it shows
+where Freefall would click. It only draws. Clicks pass through it, screenshots
+leave it out, and it goes a moment after the task ends.
+
 It holds no rules: it starts `freefall-windows --ui`, which writes one JSON
 object per line and reads the answers from stdin (`core/src/ui.rs`). Capture,
 password manager masking, consent, the safety checks and Esc twice are the

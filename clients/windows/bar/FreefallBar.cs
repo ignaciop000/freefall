@@ -20,6 +20,8 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Markup;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Shapes;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 using Path = System.IO.Path;
@@ -51,6 +53,9 @@ static class Win32
     [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr h, int f, StringBuilder s, ref int n);
+
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    public static double Scale(Visual v) { var s = PresentationSource.FromVisual(v); return s == null || s.CompositionTarget == null ? 1 : s.CompositionTarget.TransformToDevice.M11; }
 
     public static string PathOf(uint pid)
     {
@@ -216,6 +221,139 @@ class Worker
     public void Kill() { Win32.TerminateJobObject(job, 1); }
 }
 
+// The drop flies to where each step lands and stays there. Clicks pass through
+// it, and Freefall's own screenshots leave it out. It moves nothing: the real
+// mouse is the client's. After aalbaydhani's live bar (public #2767, MIT).
+class Drop
+{
+    const double Tip = 80; // where the drop's tip is inside its window
+    const int Dots = 12;
+    readonly Window w;
+    readonly FrameworkElement drop, pause, check;
+    readonly Shape body, ripple;
+    readonly Ellipse[] trail = new Ellipse[Dots];
+    readonly RotateTransform tilt = new RotateTransform();
+    readonly DispatcherTimer leave = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1300) };
+    IntPtr hwnd;
+    Point from, bend, to, at;
+    DateTime begun;
+    double ms = 1;
+    bool on, flying;
+
+    public Drop()
+    {
+        w = (Window)XamlReader.Parse(Xaml);
+        drop = (FrameworkElement)w.FindName("Body0"); pause = (FrameworkElement)w.FindName("Pause"); check = (FrameworkElement)w.FindName("Check");
+        body = (Shape)w.FindName("Body"); ripple = (Shape)w.FindName("Ripple");
+        drop.RenderTransform = tilt;
+        for (int i = 0; i < Dots; i++) { trail[i] = new Ellipse { Visibility = Visibility.Collapsed, Fill = body.Fill }; ((Canvas)w.Content).Children.Insert(0, trail[i]); }
+        leave.Tick += delegate { Hide(); };
+        w.SourceInitialized += delegate
+        {
+            hwnd = new WindowInteropHelper(w).Handle;
+            Win32.SetWindowLong(hwnd, -20, Win32.GetWindowLong(hwnd, -20) | 0x80000 | 0x20 | 0x80 | 0x08000000); // layered, click-through, no taskbar, never active
+            Win32.SetWindowDisplayAffinity(hwnd, 0x11);
+        };
+    }
+
+    // x and y are pixels of the screen, as the client counts them.
+    public void Go(double x, double y)
+    {
+        leave.Stop();
+        if (!on)
+        {
+            var p = Forms.Cursor.Position;
+            at = new Point(p.X, p.Y);
+            w.Left = -6000; w.Show();
+            CompositionTarget.Rendering += Frame;
+            on = true;
+        }
+        Wait(false); check.Visibility = Visibility.Collapsed;
+        from = at; to = new Point(x, y);
+        double dx = to.X - from.X, dy = to.Y - from.Y, d = Math.Max(0.001, Math.Sqrt(dx * dx + dy * dy)), lift = Math.Min(d * 0.22, 110);
+        double nx = -dy / d, ny = dx / d;
+        if (ny > 0 || (ny == 0 && nx > 0)) { nx = -nx; ny = -ny; } // it always arcs up the screen
+        bend = new Point((from.X + to.X) / 2 + nx * lift, (from.Y + to.Y) / 2 + ny * lift);
+        begun = DateTime.Now; ms = Math.Max(180, Math.Min(520, 180 + d * 0.3)); flying = true;
+    }
+
+    // A question is open: two bars until it is answered.
+    public void Wait(bool on) { pause.Visibility = on ? Visibility.Visible : Visibility.Collapsed; }
+
+    public void Done(bool ok)
+    {
+        if (!on) return;
+        Wait(false);
+        if (ok) check.Visibility = Visibility.Visible;
+        leave.Start(); // stay a moment, then go
+    }
+
+    public void Hide()
+    {
+        leave.Stop();
+        if (on) { CompositionTarget.Rendering -= Frame; w.Hide(); on = false; }
+    }
+
+    Point Along(double u)
+    {
+        u = Math.Max(0, Math.Min(1, u));
+        double e = u < 0.5 ? 4 * u * u * u : 1 - Math.Pow(-2 * u + 2, 3) / 2, a = (1 - e) * (1 - e), b = 2 * (1 - e) * e, c = e * e;
+        return new Point(a * from.X + b * bend.X + c * to.X, a * from.Y + b * bend.Y + c * to.Y);
+    }
+
+    void Frame(object s, EventArgs e)
+    {
+        bool still = !SystemParameters.ClientAreaAnimation; // Windows' own setting for fewer animations
+        double t = (DateTime.Now - begun).TotalMilliseconds, u = still ? 1 : Math.Min(1, t / ms), turn = 0;
+        at = Along(u);
+        if (u < 1)
+        {
+            Point next = Along(u + 0.01);
+            double angle = Math.Atan2(next.Y - at.Y, next.X - at.X) * 180 / Math.PI + 135; // the tip points up and left at rest
+            while (angle > 180) angle -= 360;
+            turn = Math.Max(-40, Math.Min(40, angle * Math.Sin(Math.PI * u)));
+        }
+        tilt.Angle = turn;
+        double d = Win32.Scale(w);
+        for (int i = 0; i < Dots; i++)
+        {
+            double back = t - (i + 1) * 22, k = i / (Dots - 1.0), size = 7 - 6 * k;
+            Point q = Along(back / ms);
+            bool show = u < 1 && back > 0;
+            trail[i].Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+            if (!show) continue;
+            trail[i].Width = trail[i].Height = size; trail[i].Opacity = 0.45 * (1 - k);
+            Canvas.SetLeft(trail[i], Tip + (q.X - at.X) / d - size / 2); Canvas.SetTop(trail[i], Tip + (q.Y - at.Y) / d - size / 2);
+        }
+        if (flying && u >= 1) { flying = false; if (!still) Ripple(); }
+        Win32.SetWindowPos(hwnd, new IntPtr(-1), (int)(at.X - Tip * d), (int)(at.Y - Tip * d), 0, 0, 0x0001 | 0x0010); // on top, not active
+    }
+
+    void Ripple()
+    {
+        var t = new Duration(TimeSpan.FromMilliseconds(600));
+        var grow = new DoubleAnimation(0.4, 1.6, t);
+        var r = new ScaleTransform(1, 1);
+        ripple.RenderTransform = r;
+        r.BeginAnimation(ScaleTransform.ScaleXProperty, grow); r.BeginAnimation(ScaleTransform.ScaleYProperty, grow);
+        ripple.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0.8, 0, t));
+    }
+
+    const string Xaml = @"<Window xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'
+  Title='Freefall drop' Width='160' Height='160' WindowStyle='None' ResizeMode='NoResize' AllowsTransparency='True' Background='Transparent' Topmost='True' ShowInTaskbar='False' ShowActivated='False' IsHitTestVisible='False' Focusable='False'>
+  <Canvas>
+    <Ellipse x:Name='Ripple' Canvas.Left='58' Canvas.Top='58' Width='44' Height='44' Stroke='#FF6A35' StrokeThickness='2' Opacity='0' RenderTransformOrigin='0.5,0.5'/>
+    <Canvas x:Name='Body0' Canvas.Left='77' Canvas.Top='77' Width='28' Height='28' RenderTransformOrigin='0.107,0.107'>
+      <Canvas.Effect><DropShadowEffect BlurRadius='14' ShadowDepth='3' Direction='270' Opacity='0.5' Color='#E8532B'/></Canvas.Effect>
+      <Path x:Name='Body' Data='M3,3 L18.43,7.34 A9,9 0 1 1 7.34,18.43 Z'><Path.Fill><LinearGradientBrush EndPoint='1,1'><GradientStop Color='#FF9A6A' Offset='0'/><GradientStop Color='#FF6A35' Offset='0.55'/><GradientStop Color='#E8532B' Offset='1'/></LinearGradientBrush></Path.Fill></Path>
+      <Path Data='M3,3 L18.43,7.34 A9,9 0 1 1 7.34,18.43 Z' Stroke='#F2FFFFFF' StrokeThickness='1.6'/>
+      <Path x:Name='Pause' Visibility='Collapsed' Data='M14,12.8 L14,19.2 M18,12.8 L18,19.2' Stroke='White' StrokeThickness='2.2'/>
+      <Path x:Name='Check' Visibility='Collapsed' Data='M12.5,16.4 L15.2,19 L19.6,13.4' Stroke='White' StrokeThickness='1.9'/>
+    </Canvas>
+  </Canvas>
+</Window>";
+}
+
 public class Bar : Application
 {
     const string Hint = "Ask Freefall to do something";
@@ -233,6 +371,7 @@ public class Bar : Application
     AppItem picked = PlanOnly;
     IntPtr hwnd, before; // the bar, and the window you were in before it
     Worker run;
+    Drop drop;
     string askId, lastLog = "";
     bool refused; // you said no to a step, which ends the task
     readonly List<string> steps = new List<string>(), said = new List<string>();
@@ -391,7 +530,11 @@ public class Bar : Application
         {
             case "log": if (text.Trim().Length > 0) lastLog = text.Trim(); break;
             case "status": if (askId == null) step.Text = text; break;
-            case "step": steps.Add(text); step.Text = text; break;
+            case "step":
+                steps.Add(text); step.Text = text;
+                object x, y;
+                if (m.TryGetValue("x", out x) && m.TryGetValue("y", out y)) { if (drop == null) drop = new Drop(); drop.Go(Convert.ToDouble(x), Convert.ToDouble(y)); }
+                break;
             case "say": said.Add(text); step.Text = text; break;
             case "ask": Ask(m, text); break;
             case "unask": askId = null; CloseAsk(); break;
@@ -413,12 +556,13 @@ public class Bar : Application
         no.IsEnabled = true;
         step.Text = "Waiting for you";
         Show(askPanel, true); Show(hide, false); // a question must not wait out of sight
+        if (drop != null) drop.Wait(true);
         Reveal();
         Tick();
         System.Media.SystemSounds.Asterisk.Play();
     }
 
-    void CloseAsk() { Show(askPanel, false); Show(hide, true); }
+    void CloseAsk() { if (drop != null) drop.Wait(false); Show(askPanel, false); Show(hide, true); }
 
     void Reply(bool ok)
     {
@@ -451,6 +595,7 @@ public class Bar : Application
     {
         tick.Stop();
         if (run != null) { run.Kill(); run = null; }
+        if (drop != null) drop.Done(ok);
         askId = null;
         Win32.SetWindowDisplayAffinity(hwnd, 0);
         Win32.SetWindowLong(hwnd, -20, Win32.GetWindowLong(hwnd, -20) & ~NoActivate);

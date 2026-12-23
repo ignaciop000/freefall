@@ -9,6 +9,9 @@
 //! a stop: a task never goes on without its Stop button. Only `"yes": true`
 //! is a yes.
 //!
+//! A `step` that lands on a point of the screen has it as `x` and `y`, for the
+//! drop the window draws there.
+//!
 //! Typed text is written as its length in `step` lines. An `ask` line carries
 //! the whole text, because the user has to see what they say yes to.
 
@@ -239,7 +242,12 @@ impl Ui {
                 if let Some(text) = done_text(&cmd.line) {
                     self.emit(json!({"ev": "say", "text": text}));
                 } else if crate::lines::parse(&cmd.line).is_ok_and(|line| line.posts_input()) {
-                    self.emit(json!({"ev": "step", "text": without_typed_text(&cmd.line)}));
+                    let mut step = json!({"ev": "step", "text": without_typed_text(&cmd.line)});
+                    if let Some((x, y)) = c.lands_at(cmd) {
+                        step["x"] = json!(x.round());
+                        step["y"] = json!(y.round());
+                    }
+                    self.emit(step);
                 }
             }
         }

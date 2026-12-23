@@ -624,6 +624,26 @@ impl<T: Transport> Client<T> {
         self.send(ev::COMMAND_RESULTS, &CommandResults { results })
     }
 
+    /// Where on the screen a command lands, for a window that shows it. Only a
+    /// picture of the step: `run` works its own points out and checks them.
+    pub fn lands_at(&self, c: &WireCommand) -> Option<(f64, f64)> {
+        let (seq, x, y) = match lines::parse(&c.line).ok()? {
+            Line::Move { x, y } | Line::Click { x, y, .. } | Line::Double { x, y } | Line::Scroll { x, y, .. } => {
+                (c.frame_seq.or(c.seq)?, x, y)
+            }
+            Line::Drag { x2, y2, .. } => (c.frame_seq.or(c.seq)?, x2, y2),
+            Line::PressElement { n } | Line::TypeElement { n, .. } | Line::FocusElement { n } => {
+                let table = &c.element.as_ref()?.table;
+                let (_, rows) = self.tables.iter().find(|(t, _)| t == table)?;
+                let e = rows.iter().find(|e| e.n == Some(n))?;
+                (self.frames.back()?.0, e.x + e.w / 2, e.y + e.h / 2)
+            }
+            _ => return None,
+        };
+        let (_, mapping) = self.frames.iter().find(|(s, _)| *s == seq)?;
+        mapping.to_global(x, y).ok()
+    }
+
     fn execute(&mut self, c: &WireCommand) -> CommandResult {
         let outcome = self.run(c);
         let at = self.now();

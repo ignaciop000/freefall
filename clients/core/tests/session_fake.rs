@@ -1570,3 +1570,20 @@ fn dry_run_types_nothing_so_it_is_never_refused() {
     assert_eq!(r[0]["observed"]["via"], json!("dry-run"));
     assert!(h.posted.borrow().is_empty());
 }
+
+#[test]
+fn a_step_is_shown_where_it_lands() {
+    let (c, _, _) = drive_session();
+    let at = |line: &str, seq: u64| {
+        let c2: WireCommand = serde_json::from_value(json!({"cmd_id": "c1", "line": line, "frame_seq": seq})).unwrap();
+        c.lands_at(&c2)
+    };
+    let (x, y) = at("click 10 20", 1).unwrap();
+    assert_eq!(at("move 10 20", 1), Some((x, y)));
+    assert_eq!(at("drag 1 1 10 20", 1), Some((x, y)), "where it ends");
+    for line in ["type \"a\"", "press return", "wait 5", "done \"x\"", "nonsense"] {
+        assert_eq!(at(line, 1), None, "{line}");
+    }
+    assert_eq!(at("click 10 20", 99), None, "a frame it does not know");
+    assert_eq!(at("click 99999 20", 1), None, "outside the frame");
+}
