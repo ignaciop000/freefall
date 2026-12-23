@@ -543,6 +543,14 @@ pub fn types_into_secure(roots: &[AxNode], binding: TargetBinding, clicked: Opti
     roots.iter().any(|r| walk(r, binding, clicked))
 }
 
+/// Whether the tree says where the keyboard focus is in this app.
+pub fn focus_known(roots: &[AxNode], binding: TargetBinding) -> bool {
+    fn walk(n: &AxNode, binding: TargetBinding) -> bool {
+        n.owner == Some(binding) && (n.focused || n.children.iter().any(|c| walk(c, binding)))
+    }
+    roots.iter().any(|r| walk(r, binding))
+}
+
 /// `client.state.frontmost_app`: the target's name when it is frontmost, else
 /// None. Another app's name never leaves the client.
 pub fn frontmost_for_wire(frontmost: Option<TargetBinding>, scope: &CaptureScope) -> Option<String> {

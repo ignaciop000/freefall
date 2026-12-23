@@ -68,11 +68,14 @@ has focus: Windows does not pass input meant for an elevated window to a
 non-elevated process's hooks. Click a normal window first, or close the
 terminal running `freefall-windows`. The client says so before the first frame.
 
-Drive mode needs a consent UI the headless binary does not have, so
-`freefall-windows` refuses `--mode drive` today (TODO in
-`clients/core/src/runner.rs`). The drive fixes above are tested with fakes on
-any OS and, on the Windows runner, by `tests/e2e_windows.rs`; none has run on
-a real desktop yet.
+Drive mode needs a yes before every task, which only the bar can ask for
+(`--ui`): in a terminal `freefall-windows` refuses `--mode drive` (TODO in
+`clients/core/src/runner.rs`). Without `--private` it works on the whole
+screen, with two more rules. It never clicks or types where the screenshots
+show nothing (the bar itself, a password manager): `hidden_window`. And it
+types unasked only when the app in front says its focus is not in a password
+field. The drive fixes above are tested with fakes on any OS and, on the
+Windows runner, by `tests/e2e_windows.rs`.
 
 The session sends `platform: "windows"` in `session.create`, so the brain plans
 ctrl shortcuts (`cmd` is the Windows key there), the safety gate confirms
@@ -96,7 +99,12 @@ it. The microphone button opens Windows voice typing (Win+H).
   `--private`. Freefall sees and uses only that app, and risky steps ask with
   Yes and No buttons. No answer in 60 seconds is a no.
 - **Plan only**: dry run on the whole screen. It shows the steps, nothing is
-  clicked. Whole-screen control needs Drive, which this client refuses.
+  clicked.
+- **Whole screen**: Drive mode on the main display. Freefall uses your mouse and
+  keyboard in any window, and can read anything on that display. It asks before
+  every task, and risky steps ask as above. Esc twice stops it, except while a
+  window running as administrator has focus; so does moving the mouse while it
+  acts. It cannot start apps itself (`open`); it can click what is on the screen.
 
 It holds no rules: it starts `freefall-windows --ui`, which writes one JSON
 object per line and reads the answers from stdin (`core/src/ui.rs`). Capture,

@@ -12,9 +12,9 @@ use windows::Win32::System::Threading::{
     QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowDisplayAffinity, GetWindowLongPtrW,
-    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_LAYERED,
-    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    EnumChildWindows, EnumWindows, GA_ROOT, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetWindowDisplayAffinity,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -215,6 +215,20 @@ pub fn password_manager_windows() -> Vec<[f64; 4]> {
     let seen = std::cell::RefCell::new(std::collections::HashMap::new());
     let exe = |pid: u32| seen.borrow_mut().entry(pid).or_insert_with(|| image_path(pid)).clone();
     winlist::password_manager_rects(&raw_windows(), &exe, &title)
+}
+
+/// The window is left out of the screenshots (the Freefall bar while it
+/// works) or blacked out in them (a password manager): the planner cannot see
+/// what is there, so Drive neither clicks nor types there.
+pub fn unseen(h: HWND) -> bool {
+    // SAFETY: plain queries with a valid out pointer; a stale handle fails harmlessly.
+    let root = unsafe { GetAncestor(h, GA_ROOT) };
+    let mut affinity = 0u32;
+    // SAFETY: as above.
+    if unsafe { GetWindowDisplayAffinity(root, &mut affinity) }.is_ok() && affinity != 0 {
+        return true;
+    }
+    !winlist::password_manager_rects(&[raw_window(root)], &image_path, &title).is_empty()
 }
 
 /// The real process probe for the frame guard.

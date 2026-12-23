@@ -37,6 +37,7 @@ static class Win32
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr p, IntPtr after, string cls, string title);
     [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);
+    [DllImport("user32.dll")] public static extern int SetWindowLong(IntPtr h, int i, int v);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
@@ -82,7 +83,8 @@ static class Win32
 
 public class AppItem
 {
-    public string Exe { get; set; } // null: only plan, on the whole screen
+    public string Exe { get; set; } // null: the whole screen
+    public bool Act; // on the whole screen: use the mouse and keyboard, not only plan
     public string Name { get; set; }
     public string Title { get; set; }
     public IntPtr Window;
@@ -90,6 +92,29 @@ public class AppItem
     // Windows' own surfaces, and the programs the client refuses to bind to.
     static readonly HashSet<string> Skip = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
         "ApplicationFrameHost", "WindowsTerminal", "TextInputHost", "ShellExperienceHost", "StartMenuExperienceHost", "SearchHost" };
+
+    static bool OnScreen(IntPtr h)
+    {
+        int cloaked;
+        if (!Win32.IsWindowVisible(h) || Win32.IsIconic(h) || (Win32.GetWindowLong(h, -20) & 0x80) != 0) return false;
+        return Win32.DwmGetWindowAttribute(h, 14, out cloaked, 4) != 0 || cloaked == 0;
+    }
+
+    // The window you used last: the first one behind the bar.
+    public static IntPtr Behind()
+    {
+        IntPtr found = IntPtr.Zero;
+        uint me = (uint)Process.GetCurrentProcess().Id;
+        Win32.EnumWindows(delegate(IntPtr h, IntPtr l)
+        {
+            uint pid;
+            Win32.GetWindowThreadProcessId(h, out pid);
+            if (pid == me || !OnScreen(h) || Win32.GetWindowText(h, new StringBuilder(2), 2) == 0) return true;
+            found = h;
+            return false;
+        }, IntPtr.Zero);
+        return found;
+    }
 
     // Open windows, front to back. The client uses an app's frontmost window, so each app is listed once.
     public static List<AppItem> Open()
@@ -99,9 +124,7 @@ public class AppItem
         uint me = (uint)Process.GetCurrentProcess().Id;
         Win32.EnumWindows(delegate(IntPtr h, IntPtr l)
         {
-            int cloaked;
-            if (!Win32.IsWindowVisible(h) || Win32.IsIconic(h) || (Win32.GetWindowLong(h, -20) & 0x80) != 0) return true;
-            if (Win32.DwmGetWindowAttribute(h, 14, out cloaked, 4) == 0 && cloaked != 0) return true;
+            if (!OnScreen(h)) return true;
             var title = new StringBuilder(300);
             Win32.GetWindowText(h, title, title.Capacity);
             if (title.Length == 0 || title.ToString() == "Program Manager") return true;
@@ -151,7 +174,7 @@ class Worker
     public static string Arguments(AppItem where)
     {
         // A file name holds no quote and no backslash, so quoting it is enough. The task goes through stdin.
-        return "--ui --seconds 600 " + (where.Exe == null ? "--mode dry-run" : "--mode background --private \"" + where.Exe + "\"");
+        return "--ui --seconds 600 " + (where.Exe != null ? "--mode background --private \"" + where.Exe + "\"" : where.Act ? "--mode drive" : "--mode dry-run");
     }
 
     public void Start(string task, AppItem where, Dispatcher ui)
@@ -197,6 +220,7 @@ public class Bar : Application
 {
     const string Hint = "Ask Freefall to do something";
     static readonly AppItem PlanOnly = new AppItem { Name = "Plan only", Title = "Looks at the whole screen and shows the steps. Clicks and types nothing" };
+    static readonly AppItem WholeScreen = new AppItem { Name = "Whole screen", Act = true, Title = "Uses your mouse and keyboard in any window. Asks you before each task" };
 
     Window win;
     TextBox task;
@@ -214,6 +238,7 @@ public class Bar : Application
     readonly List<string> steps = new List<string>(), said = new List<string>();
     DateTime askSince, askEnds = DateTime.MaxValue, began, killAt = DateTime.MaxValue;
     static int showMe;
+    const int NoActivate = 0x08000000; // WS_EX_NOACTIVATE
 
     bool Running { get { return run != null; } }
     T Get<T>(string name) where T : class { return (T)(object)win.FindName(name); }
@@ -301,8 +326,9 @@ public class Bar : Application
     {
         var open = AppItem.Open();
         open.Insert(0, PlanOnly);
+        open.Insert(1, WholeScreen);
         apps.ItemsSource = open;
-        apps.SelectedItem = open.Find(delegate(AppItem a) { return a.Exe == picked.Exe; });
+        apps.SelectedItem = open.Find(delegate(AppItem a) { return a.Exe == picked.Exe && a.Act == picked.Act; });
     }
 
     void Choose(AppItem a)
@@ -310,8 +336,8 @@ public class Bar : Application
         if (a == null) return;
         picked = a;
         target.Text = a.Name;
-        note.Text = a.Exe == null ? "nothing is clicked" : "sees and uses only this app";
-        about.Text = a.Exe == null ? PlanOnly.Title + "." : "Freefall sees only " + a.Name + ", works in it in the background and asks before risky steps. Your mouse stays yours.";
+        note.Text = a.Act ? "uses your mouse and keyboard" : a.Exe == null ? "nothing is clicked" : "sees and uses only this app";
+        about.Text = a.Act ? "Freefall sees your main display and works in any window with your mouse and keyboard. It asks before each task and before risky steps. Press Esc twice to stop it." : a.Exe == null ? PlanOnly.Title + "." : "Freefall sees only " + a.Name + ", works in it in the background and asks before risky steps. Your mouse stays yours.";
         Show(pickPanel, false);
         if (win.IsVisible) task.Focus();
     }
@@ -334,7 +360,9 @@ public class Bar : Application
         step.Text = "Starting"; stop.IsEnabled = true;
         Show(idleRow, false); Show(chip, false); Show(pickPanel, false); Show(resultPanel, false); Show(askPanel, false); Show(runRow, true);
         Win32.SetWindowDisplayAffinity(hwnd, 0x11); // leave the bar out of screenshots while it works
-        IntPtr back = picked.Exe != null ? picked.Window : before;
+        // Its buttons then work without taking the focus from the window Freefall types in.
+        Win32.SetWindowLong(hwnd, -20, Win32.GetWindowLong(hwnd, -20) | NoActivate);
+        IntPtr back = picked.Exe != null ? picked.Window : AppItem.Behind();
         if (back != IntPtr.Zero) Win32.SetForegroundWindow(back);
         var worker = run = new Worker();
         worker.Message += delegate(Dictionary<string, object> m) { if (run == worker) Handle(m); };
@@ -364,13 +392,14 @@ public class Bar : Application
     void Ask(Dictionary<string, object> m, string text)
     {
         askId = Str(m, "id");
-        bool consent = Str(m, "kind") == "consent";
+        string kind = Str(m, "kind");
+        bool consent = kind == "consent", drive = kind == "drive";
         object seconds;
         askSince = DateTime.Now;
         askEnds = m.TryGetValue("seconds", out seconds) && seconds != null ? askSince.AddSeconds(Math.Max(0, Math.Min(60, Convert.ToDouble(seconds)))) : DateTime.MaxValue;
-        askWhat.Text = consent ? "Let Freefall see this and send it?" : text;
-        askWhy.Text = consent ? text : "Freefall asks before this step. No answer counts as no.";
-        yes.Content = consent ? "Yes, allow" : "Yes, do it";
+        askWhat.Text = consent ? "Let Freefall see this and send it?" : drive ? "Let Freefall use your mouse and keyboard?" : text;
+        askWhy.Text = consent || drive ? text : "Freefall asks before this step. No answer counts as no.";
+        yes.Content = consent || drive ? "Yes, allow" : "Yes, do it";
         no.IsEnabled = true;
         step.Text = "Waiting for you";
         Show(askPanel, true);
@@ -411,11 +440,12 @@ public class Bar : Application
         if (run != null) { run.Kill(); run = null; }
         askId = null;
         Win32.SetWindowDisplayAffinity(hwnd, 0);
+        Win32.SetWindowLong(hwnd, -20, Win32.GetWindowLong(hwnd, -20) & ~NoActivate);
         // What Freefall said, or in a plan the steps it would take.
         var lines = new List<string>();
         if (!ok) lines.Add(refused ? "Stopped: you said no." : text);
         lines.AddRange(said);
-        if (picked.Exe == null && steps.Count > 0) { lines.Add("Steps it would take:"); lines.AddRange(steps.Select(delegate(string s) { return "  " + s; })); }
+        if (picked.Exe == null && !picked.Act && steps.Count > 0) { lines.Add("Steps it would take:"); lines.AddRange(steps.Select(delegate(string s) { return "  " + s; })); }
         if (lines.Count == 0) lines.Add("Done.");
         if (ok) task.Text = ""; // after a failure it stays, to try again
         result.Text = string.Join("\n", lines);

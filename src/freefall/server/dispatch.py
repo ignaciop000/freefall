@@ -392,6 +392,8 @@ RECOVERY_HINTS = {
     "does. Click it by its position, or type into it with type #N; for a password field, click it, then type "
     '(type "text", not type #N); if it really needs focus, say so with say and ask the user to switch to Drive '
     "mode.",
+    "hidden_window": "a window that is not in the screenshot (the Freefall bar or a password manager) covers that "
+    "spot or has the keyboard. Nothing was sent. Reach it another way, or ask the user with say to move that window.",
 }
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
@@ -406,7 +408,10 @@ def _cmd_serial(cmd_id) -> int:
 
 def recoverable(error, mode):
     """The planner hint for a client refusal it may recover from, else None."""
-    if not isinstance(error, str) or mode not in ("background", "dry-run"):
+    if not isinstance(error, str):
+        return None
+    # In Drive only the refusal made before any input went out.
+    if mode not in ("background", "dry-run") and not (mode == "drive" and error.startswith("hidden_window")):
         return None
     return RECOVERY_HINTS.get(error.split(":")[0].strip())
 

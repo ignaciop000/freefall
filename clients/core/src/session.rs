@@ -134,6 +134,8 @@ fn leaves_field_then_types(line: &Line) -> bool {
 }
 
 const KEEP_FRAMES: usize = 16;
+/// How long Drive waits after an answer in the window before it acts.
+const SETTLE: Duration = Duration::from_millis(700);
 const KEEP_TABLES: usize = 8;
 
 const POINTER_REFUSAL_HINT: &str =
@@ -185,6 +187,8 @@ pub struct Client<T: Transport> {
     queue: VecDeque<WireCommand>,
     /// When the `wait` at the front of the queue is over.
     wake: Option<Instant>,
+    /// Drive runs no command before this (`settling`).
+    settle: Option<Instant>,
     /// Results not sent yet.
     finished: Vec<CommandResult>,
     stopped: bool,
@@ -229,6 +233,7 @@ impl<T: Transport> Client<T> {
             arbiter: InputArbiter::new(),
             queue: VecDeque::new(),
             wake: None,
+            settle: None,
             finished: Vec::new(),
             stopped: false,
             questions: VecDeque::new(),
@@ -558,7 +563,11 @@ impl<T: Transport> Client<T> {
             return Ok(());
         };
         let (r, until) = self.questions.remove(i).expect("found above");
-        self.reply(&r, yes && !self.stopped && Instant::now() < until)
+        let now = Instant::now();
+        if self.cfg.mode == Mode::Drive {
+            self.settle = Some(now + SETTLE);
+        }
+        self.reply(&r, yes && !self.stopped && now < until)
     }
 
     /// No answer in time is a no.
@@ -580,6 +589,9 @@ impl<T: Transport> Client<T> {
             if self.poll_user()? != Decision::Ignore {
                 break;
             }
+            if self.settling() {
+                break;
+            }
             if let Ok(Line::Wait { ms }) = lines::parse(&c.line)
                 && !self.stopped
             {
@@ -594,6 +606,12 @@ impl<T: Transport> Client<T> {
             self.queue.pop_front();
         }
         self.send_results()
+    }
+
+    /// The user answered a moment ago: no command runs until their hand is
+    /// off the mouse, which Drive is about to move.
+    fn settling(&self) -> bool {
+        self.settle.is_some_and(|t| Instant::now() < t)
     }
 
     fn send_results(&mut self) -> Result<(), String> {
@@ -715,14 +733,16 @@ impl<T: Transport> Client<T> {
     /// last element line focused one, it has keyboard focus, or the last
     /// click landed in one. Reads roles, frames and focus only (no value).
     /// Fails closed: a read that fails (a timeout, a dead bus) or no frame
-    /// to read it for counts as a password field. Without a target nothing
-    /// is read (no other app's tree): Background needs a target, and this
-    /// client refuses Drive, so it counts as one too.
+    /// to read it for counts as a password field. Without a target only
+    /// whole-screen Drive reads anything, the app in front; one that does not
+    /// say where its focus is counts as a password field too.
     fn types_into_secure(&mut self) -> bool {
         if self.secure_focus {
             return true;
         }
-        let Some(target) = self.binding() else {
+        let bound = self.binding();
+        let front = || (self.cfg.mode == Mode::Drive).then(|| self.b.ax.front()).flatten();
+        let Some(target) = bound.or_else(front) else {
             return true;
         };
         let (clicked, m) = match self.clicked {
@@ -733,7 +753,10 @@ impl<T: Transport> Client<T> {
             },
         };
         match self.b.ax.tree(target, m.region, m.frame) {
-            Ok(tree) => privacy::types_into_secure(&tree, target, clicked),
+            Ok(tree) => {
+                privacy::types_into_secure(&tree, target, clicked)
+                    || (bound.is_none() && !privacy::focus_known(&tree, target))
+            }
             Err(e) => {
                 self.log
                     .push(format!("focus read failed, counted as a password field: {e}"));
@@ -911,6 +934,9 @@ impl<T: Transport> Client<T> {
     /// guide mode (the user keeps working elsewhere there). Esc twice applies
     /// in every mode. Both let go of whatever the agent holds.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
+        if e.kind == safety::UserEventKind::MouseMove && self.settling() {
+            return Ok(Decision::Ignore); // the hand that just clicked Yes; nothing runs yet
+        }
         let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
         let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());
         let d = self.arbiter.observe(e, busy);

@@ -1261,6 +1261,60 @@ fn a_password_field_is_listed_by_role_and_frame_and_never_typed_into_without_a_y
     assert_eq!(r[1]["ok"], json!(true));
 }
 
+/// Whole-screen Drive has no bound app: the one in front is read, and typing
+/// runs unasked only when it says the focus is not in a password field.
+#[test]
+fn whole_screen_typing_asks_unless_the_focus_is_known_and_not_a_password() {
+    let (mut c, mut brain, h) = drive_session();
+    let mut typed = |id: &str| {
+        let r = command(&mut brain, &mut c, json!([cmd(id, "type \"y\"")]));
+        r[0]["error"].as_str().unwrap_or("typed").to_string()
+    };
+    h.tree.borrow_mut().extend(login_tree());
+    assert_eq!(typed("w1"), "secure_field", "no app in front");
+    assert!(h.ax_reads.borrow().is_empty());
+    *h.front.borrow_mut() = Some(APP);
+    assert_eq!(typed("w2"), "secure_field", "the focus is unknown");
+    h.tree.borrow_mut()[0].focused = true;
+    assert_eq!(typed("w3"), "typed");
+    h.tree.borrow_mut()[0].focused = false;
+    h.tree.borrow_mut()[1].focused = true;
+    assert_eq!(typed("w4"), "secure_field", "a password field");
+    *h.ax_fail.borrow_mut() = Some("timeout".into());
+    assert_eq!(typed("w5"), "secure_field", "a failed read");
+}
+
+/// The hand that clicked Yes is still moving: that is no takeover, and the
+/// step waits. A click or a key still is one.
+#[test]
+fn drive_waits_for_the_hand_that_answered() {
+    let moving = || {
+        let at = |t| UserEvent {
+            kind: UserEventKind::MouseMove,
+            tag: 0,
+            t,
+        };
+        vec![at(1.0), at(1.01), at(1.02), at(1.03)]
+    };
+    for (events, runs) in [(moving(), true), (vec![CLICK], false)] {
+        let (mut c, mut brain, h) = drive_session();
+        c.cfg.confirm = ConfirmPolicy::Ask;
+        brain.say(
+            "confirm.request",
+            json!({"confirm_id": "k", "summary": "click 5 5", "countdown_s": 30.0}),
+        );
+        c.pump(T).unwrap();
+        c.answer("k", true).unwrap();
+        c.set_user_monitor(monitor(vec![events]));
+        brain.say("computer.commands", json!({"cmds": [cmd("s1", "click 5 5")]}));
+        c.pump(T).unwrap();
+        assert!(h.posted.borrow().is_empty(), "not at once");
+        std::thread::sleep(Duration::from_millis(750));
+        c.pump(Duration::from_millis(1)).unwrap();
+        assert_eq!(!h.posted.borrow().is_empty(), runs);
+    }
+}
+
 fn login_session(mode: Mode) -> (Client<MemTransport>, Brain, FakeHandles) {
     let (mut c, mut brain, h) = session(mode, true);
     h.tree.borrow_mut().extend(login_tree());

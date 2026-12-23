@@ -216,33 +216,30 @@ impl WinInput {
             &|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0,
             &keys::held_vks(&self.held),
         )?;
+        let mut cursor = POINT::default();
+        // SAFETY: plain reads; results are checked before use.
+        let (cursor, front) = unsafe {
+            let _ = GetCursorPos(&mut cursor);
+            ((cursor.x as f64, cursor.y as f64), GetForegroundWindow())
+        };
+        let window_at = |x: f64, y: f64| {
+            // SAFETY: a plain query; the window is checked before use.
+            unsafe {
+                WindowFromPoint(POINT {
+                    x: x.floor() as i32,
+                    y: y.floor() as i32,
+                })
+            }
+        };
         if let Some(target) = target {
             // Private mode: the pointer and the keys stay on the bound app,
             // as in background mode. Checked before anything is sent.
-            let mut cursor = POINT::default();
-            // SAFETY: plain reads; results are checked before use.
-            let (cursor, front) = unsafe {
-                let _ = GetCursorPos(&mut cursor);
-                (cursor, GetForegroundWindow())
-            };
-            let on_target = |x: f64, y: f64| {
-                // SAFETY: a plain query; the window is checked against the target.
-                owned_by(
-                    unsafe {
-                        WindowFromPoint(POINT {
-                            x: x.floor() as i32,
-                            y: y.floor() as i32,
-                        })
-                    },
-                    target,
-                )
-            };
-            keys::require_on_target(
-                events,
-                (cursor.x as f64, cursor.y as f64),
-                &on_target,
-                owned_by(front, target),
-            )?;
+            let on_target = |x: f64, y: f64| owned_by(window_at(x, y), target);
+            keys::require_on_target(events, cursor, &on_target, owned_by(front, target))?;
+        } else {
+            // Whole screen: never where the screenshots show nothing.
+            let seen = |x: f64, y: f64| !probe::unseen(window_at(x, y));
+            keys::require_on_target(events, cursor, &seen, !probe::unseen(front)).map_err(|_| keys::HIDDEN_WINDOW)?;
         }
         let (screen, front_layout) = screen_and_layout();
         let layout = self.held_layout.for_batch(front_layout);

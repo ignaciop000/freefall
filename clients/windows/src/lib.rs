@@ -69,7 +69,12 @@ pub fn main() -> i32 {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let windowed = args.iter().any(|a| a == UI_FLAG);
     args.retain(|a| a != UI_FLAG);
-    let a = match runner::parse_args(&args) {
+    let parse = if windowed {
+        runner::parse_window_args
+    } else {
+        runner::parse_args
+    };
+    let a = match parse(&args) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("{e}");

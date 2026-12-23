@@ -45,6 +45,15 @@ pub struct Args {
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
+    parse(args, false)
+}
+
+/// [`parse_args`] for a run with a window (`ui`), which can ask before Drive.
+pub fn parse_window_args(args: &[String]) -> Result<Args, String> {
+    parse(args, true)
+}
+
+fn parse(args: &[String], window: bool) -> Result<Args, String> {
     let mut a = Args {
         brain: DEFAULT_BRAIN_URL.into(),
         text: None,
@@ -79,7 +88,8 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     // (Client::poll_user before every command); drive points and keys
     // refused outside the target in Private mode (keys::require_on_target).
     // All are built and tested with fakes; none has run on Windows yet.
-    if a.mode == Mode::Drive {
+    // A client with a window can ask for it (`parse_window_args`).
+    if a.mode == Mode::Drive && !window {
         return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
     }
     // Background acts only on a bound app, and only --private binds one: a full
@@ -244,6 +254,15 @@ pub fn run_with_ui(
     cfg.mode = a.mode;
     if ui.is_some() {
         cfg.confirm = ConfirmPolicy::Ask;
+    }
+    // Real input anywhere: asked on every run before anything is sent, never
+    // remembered, and separate from the consent to share the screen.
+    if a.mode == Mode::Drive {
+        if !ui.is_some_and(Ui::drive_consent) {
+            return Err("nothing was sent: you did not allow the mouse and keyboard".into());
+        }
+        cfg.drive_consent = true;
+        output("drive: accepted for this task".into());
     }
     cfg.hide_password_managers = !a.show_password_managers;
     if let Some(name) = &a.private {
@@ -807,6 +826,7 @@ mod tests {
         );
         assert!(parse_args(&s(&["--text", "  "])).is_err());
         assert!(parse_args(&s(&["--mode", "drive"])).is_err());
+        assert_eq!(parse_window_args(&s(&["--mode", "drive"])).unwrap().mode, Mode::Drive);
         assert!(
             parse_args(&s(&["--mode", "background"]))
                 .unwrap_err()

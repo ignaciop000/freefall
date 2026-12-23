@@ -328,6 +328,10 @@ pub fn held_vks(held: &Held) -> Vec<u16> {
         .collect()
 }
 
+/// Whole-screen Drive: the refusal for a window the screenshots leave out
+/// (`win::probe::unseen`). The brain tells the planner (RECOVERY_HINTS).
+pub const HIDDEN_WINDOW: &str = "hidden_window: a window that screenshots leave out is there";
+
 /// Private mode in drive: every point the pointer moves to, presses or
 /// scrolls at must be on the bound app's own window (`on_target`, from
 /// WindowFromPoint), and keys go out only while that app is in front

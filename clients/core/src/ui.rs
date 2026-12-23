@@ -27,6 +27,10 @@ use crate::typed::without_typed_text;
 
 /// The id of the consent question, which the client asks, not the brain.
 pub const CONSENT_ID: &str = "consent";
+/// The id of the question before a task that uses the real mouse and keyboard.
+pub const DRIVE_ID: &str = "drive";
+const DRIVE_QUESTION: &str = "For this task Freefall moves your mouse and types with your keyboard, in any window. \
+     Press Esc twice to stop it. Moving the mouse while it acts stops it too.";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Reply {
@@ -163,20 +167,31 @@ impl Ui {
         Box::new(move |question: &str| {
             // Without the part about the keys of a terminal.
             let text = question.split(" Press Enter").next().unwrap_or(question);
-            ui.ask(CONSENT_ID, "consent", text, None);
-            let answer = loop {
-                match ui.replies.recv() {
-                    Ok(Reply::Answer { id, yes }) if id == CONSENT_ID => break yes,
-                    Ok(Reply::Answer { .. }) => {}
-                    Ok(Reply::Stop) | Err(_) => {
-                        ui.stopped.set(true);
-                        break false;
-                    }
-                }
-            };
-            ui.emit(json!({"ev": "unask"}));
+            let answer = ui.wait_for_yes(CONSENT_ID, "consent", text);
             Some(if answer { "yes" } else { "no" }.to_string())
         })
+    }
+
+    /// The question before every Drive task. Never remembered.
+    pub fn drive_consent(&self) -> bool {
+        self.wait_for_yes(DRIVE_ID, "drive", DRIVE_QUESTION)
+    }
+
+    /// Ask, and wait for the answer to this question.
+    fn wait_for_yes(&self, wanted: &str, kind: &str, text: &str) -> bool {
+        self.ask(wanted, kind, text, None);
+        let answer = loop {
+            match self.replies.recv() {
+                Ok(Reply::Answer { id, yes }) if id == wanted => break yes,
+                Ok(Reply::Answer { .. }) => {}
+                Ok(Reply::Stop) | Err(_) => {
+                    self.stopped.set(true);
+                    break false;
+                }
+            }
+        };
+        self.emit(json!({"ev": "unask"}));
+        answer
     }
 
     /// Between two brain messages: hand the window's answers to the session
@@ -315,5 +330,16 @@ mod tests {
         assert_eq!(ask(vec![answer(CONSENT_ID, false)]), ("no".into(), false));
         assert_eq!(ask(vec![answer("other", true), Reply::Stop]), ("no".into(), true));
         assert_eq!(ask(vec![]), ("no".into(), true), "the window is gone");
+        // The yes to sharing the screen is no yes to the mouse and keyboard.
+        for (replies, want) in [
+            (vec![answer(DRIVE_ID, true)], true),
+            (vec![answer(CONSENT_ID, true), answer(DRIVE_ID, false)], false),
+            (vec![answer(CONSENT_ID, true)], false),
+        ] {
+            let (send, recv) = channel();
+            replies.into_iter().for_each(|r| send.send(r).unwrap());
+            drop(send);
+            assert_eq!(Ui::new(Box::new(std::io::sink()), recv).drive_consent(), want);
+        }
     }
 }
