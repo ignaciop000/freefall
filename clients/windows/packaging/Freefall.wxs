@@ -26,6 +26,8 @@
     <!-- Apps and features: links. No Modify button (there is one feature):
          WixUI_Minimal below sets ARPNOMODIFY itself, and setting it here too
          fails the build (WIX0091, duplicate property). -->
+    <Icon Id="Freefall.ico" SourceFile="$(sys.SOURCEFILEDIR)..\bar\Freefall.ico" />
+    <Property Id="ARPPRODUCTICON" Value="Freefall.ico" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/walidboulanouar/freefall" />
     <Property Id="ARPHELPLINK" Value="https://github.com/walidboulanouar/freefall/issues" />
 
@@ -52,6 +54,7 @@
                   Name="Freefall"
                   Description="Start the Freefall brain and give it tasks"
                   Target="[INSTALLFOLDER]freefall.cmd"
+                  Icon="Freefall.ico"
                   WorkingDirectory="INSTALLFOLDER" />
         <RegistryValue Root="HKCU" Key="Software\Freefall" Name="StartMenuEntry" Type="integer" Value="1" KeyPath="yes" />
       </Component>
@@ -61,6 +64,7 @@
                   Name="Freefall Bar"
                   Description="Type or say a task in a small bar"
                   Target="[INSTALLFOLDER]bin\FreefallBar.exe"
+                  Icon="Freefall.ico"
                   WorkingDirectory="INSTALLFOLDER" />
         <RegistryValue Root="HKCU" Key="Software\Freefall" Name="BarMenuEntry" Type="integer" Value="1" KeyPath="yes" />
       </Component>

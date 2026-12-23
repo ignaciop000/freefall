@@ -225,7 +225,7 @@ public class Bar : Application
     Window win;
     TextBox task;
     TextBlock hint, step, target, note, askWhat, askWhy, askSecs, result, about;
-    Button go, mic, stop, chip, yes, no;
+    Button go, mic, stop, chip, yes, no, hide;
     FrameworkElement idleRow, runRow, pickPanel, askPanel, resultPanel;
     ListBox apps;
     Forms.NotifyIcon tray;
@@ -261,7 +261,7 @@ public class Bar : Application
         win = (Window)XamlReader.Parse(Xaml);
         task = Get<TextBox>("Task"); hint = Get<TextBlock>("Hint"); step = Get<TextBlock>("Step"); target = Get<TextBlock>("TargetName"); note = Get<TextBlock>("Note"); about = Get<TextBlock>("About");
         askWhat = Get<TextBlock>("AskWhat"); askWhy = Get<TextBlock>("AskWhy"); askSecs = Get<TextBlock>("AskSecs"); result = Get<TextBlock>("Result");
-        go = Get<Button>("Go"); mic = Get<Button>("Mic"); stop = Get<Button>("Stop"); chip = Get<Button>("Target"); yes = Get<Button>("Yes"); no = Get<Button>("No");
+        go = Get<Button>("Go"); mic = Get<Button>("Mic"); stop = Get<Button>("Stop"); chip = Get<Button>("Target"); yes = Get<Button>("Yes"); no = Get<Button>("No"); hide = Get<Button>("Hide");
         idleRow = Get<FrameworkElement>("IdleRow"); runRow = Get<FrameworkElement>("RunRow"); pickPanel = Get<FrameworkElement>("PickPanel"); askPanel = Get<FrameworkElement>("AskPanel"); resultPanel = Get<FrameworkElement>("ResultPanel");
         apps = Get<ListBox>("Apps");
         hint.Text = Hint;
@@ -287,6 +287,7 @@ public class Bar : Application
         // Stop takes the place of Start, so a double click on Start must not stop.
         stop.Click += delegate { if (!FromFreefall() && (DateTime.Now - began).TotalSeconds > 0.6) StopRun(); };
         mic.Click += delegate { if (!FromFreefall()) Speak(); };
+        hide.Click += delegate { if (!FromFreefall()) HideBar(); }; // a task goes on, and shows the bar again when it needs you
         yes.Click += delegate { Reply(true); };
         no.Click += delegate { Reply(false); };
         tick.Tick += delegate { Tick(); };
@@ -309,9 +310,18 @@ public class Bar : Application
             if (!win.IsVisible) Choose(AppItem.Open().Find(delegate(AppItem a) { return a.Window == front; }) ?? PlanOnly); // the app you are in
         }
         bool first = double.IsNaN(win.Left);
+        win.ShowActivated = !Running;
         win.Show();
         if (first) { var a = SystemParameters.WorkArea; win.Left = a.Left + (a.Width - win.Width) / 2; win.Top = a.Top + 8; }
         if (!Running) { win.Activate(); task.Focus(); task.SelectAll(); }
+    }
+
+    // Back after it was hidden, without taking the focus from your window.
+    void Reveal()
+    {
+        if (win.IsVisible) return;
+        win.ShowActivated = false;
+        win.Show();
     }
 
     void HideBar()
@@ -358,7 +368,7 @@ public class Bar : Application
         if (!File.Exists(Worker.Client)) { Finish(false, "The Freefall client is missing: " + Worker.Client); return; }
         steps.Clear(); said.Clear(); lastLog = ""; askId = null; refused = false; killAt = DateTime.MaxValue; began = DateTime.Now;
         step.Text = "Starting"; stop.IsEnabled = true;
-        Show(idleRow, false); Show(chip, false); Show(pickPanel, false); Show(resultPanel, false); Show(askPanel, false); Show(runRow, true);
+        Show(idleRow, false); Show(chip, false); Show(pickPanel, false); Show(resultPanel, false); CloseAsk(); Show(runRow, true);
         Win32.SetWindowDisplayAffinity(hwnd, 0x11); // leave the bar out of screenshots while it works
         // Its buttons then work without taking the focus from the window Freefall types in.
         Win32.SetWindowLong(hwnd, -20, Win32.GetWindowLong(hwnd, -20) | NoActivate);
@@ -384,7 +394,7 @@ public class Bar : Application
             case "step": steps.Add(text); step.Text = text; break;
             case "say": said.Add(text); step.Text = text; break;
             case "ask": Ask(m, text); break;
-            case "unask": askId = null; Show(askPanel, false); break;
+            case "unask": askId = null; CloseAsk(); break;
             case "end": Finish(Equals(m["ok"], true), text); break;
         }
     }
@@ -402,10 +412,13 @@ public class Bar : Application
         yes.Content = consent || drive ? "Yes, allow" : "Yes, do it";
         no.IsEnabled = true;
         step.Text = "Waiting for you";
-        Show(askPanel, true);
+        Show(askPanel, true); Show(hide, false); // a question must not wait out of sight
+        Reveal();
         Tick();
         System.Media.SystemSounds.Asterisk.Play();
     }
+
+    void CloseAsk() { Show(askPanel, false); Show(hide, true); }
 
     void Reply(bool ok)
     {
@@ -413,7 +426,7 @@ public class Bar : Application
         run.Answer(askId, ok);
         refused = !ok;
         askId = null;
-        Show(askPanel, false);
+        CloseAsk();
         step.Text = "Working";
         if (picked.Window != IntPtr.Zero && picked.Exe != null) Win32.SetForegroundWindow(picked.Window);
     }
@@ -421,7 +434,7 @@ public class Bar : Application
     void StopRun()
     {
         if (!Running || killAt != DateTime.MaxValue) return;
-        stop.IsEnabled = false; step.Text = "Stopping"; askId = null; Show(askPanel, false);
+        stop.IsEnabled = false; step.Text = "Stopping"; askId = null; CloseAsk();
         killAt = DateTime.Now.AddSeconds(4); // it stops by itself; this is for a client that hangs
         run.Stop();
     }
@@ -449,7 +462,8 @@ public class Bar : Application
         if (lines.Count == 0) lines.Add("Done.");
         if (ok) task.Text = ""; // after a failure it stays, to try again
         result.Text = string.Join("\n", lines);
-        Show(runRow, false); Show(askPanel, false); Show(idleRow, true); Show(chip, true); Show(resultPanel, true);
+        Show(runRow, false); CloseAsk(); Show(idleRow, true); Show(chip, true); Show(resultPanel, true);
+        Reveal();
     }
 
     void Tray()
@@ -505,9 +519,14 @@ public class Bar : Application
     </Style>
   </Window.Resources>
   <StackPanel Margin='10'>
+    <Grid>
     <Border x:Name='Edge' CornerRadius='21' Padding='12,4,5,4' " + Panel + @">
       <Border.Effect><DropShadowEffect BlurRadius='12' ShadowDepth='2' Direction='270' Opacity='0.3'/></Border.Effect>
-      <Grid>
+      <DockPanel>
+        <Viewbox DockPanel.Dock='Left' Width='20' Height='20' Margin='0,6,6,0' VerticalAlignment='Top' IsHitTestVisible='False'><Canvas Width='64' Height='64'>
+          <Path Data='M6,4 L44,15 C55,18 62,28 62,38 C62,52 51,62 38,62 C27,62 18,55 15,45 Z'><Path.Fill><LinearGradientBrush EndPoint='1,1'><GradientStop Color='#FF9A6A' Offset='0'/><GradientStop Color='#FF6A35' Offset='0.55'/><GradientStop Color='#E8532B' Offset='1'/></LinearGradientBrush></Path.Fill></Path>
+          <Ellipse Canvas.Left='24' Canvas.Top='21.5' Width='18' Height='11' Fill='#59FFFFFF' RenderTransformOrigin='0.5,0.5'><Ellipse.RenderTransform><RotateTransform Angle='-40'/></Ellipse.RenderTransform></Ellipse></Canvas></Viewbox>
+        <Grid>
         <DockPanel x:Name='IdleRow'>
           <Button x:Name='Go' DockPanel.Dock='Right' Style='{StaticResource Main}' IsEnabled='False' AutomationProperties.Name='Start' ToolTip='Start (Enter)' Width='32' Height='32' Padding='0' VerticalAlignment='Bottom'>
             <Path Data='M6,13 L6,1.5 M1,6.5 L6,1.5 L11,6.5' Stroke='White' StrokeThickness='2'/></Button>
@@ -524,8 +543,12 @@ public class Bar : Application
             <Rectangle Width='11' Height='11' RadiusX='2.5' RadiusY='2.5' Fill='{DynamicResource Text}'/></Button>
           <TextBlock x:Name='Step' Margin='4,0,8,0' VerticalAlignment='Center' TextTrimming='CharacterEllipsis'/>
         </DockPanel>
-      </Grid>
+        </Grid>
+      </DockPanel>
     </Border>
+    <Button x:Name='Hide' Style='{StaticResource Plain}' Background='{DynamicResource Bg}' BorderBrush='{DynamicResource Line}' Width='20' Height='20' Padding='0' Margin='0,-6,-5,0' HorizontalAlignment='Right' VerticalAlignment='Top' Focusable='False'
+      AutomationProperties.Name='Hide' ToolTip='Hide. Ctrl+Alt+F or the icon by the clock brings it back'><Path Data='M0,0 L7,7 M7,0 L0,7' Stroke='{DynamicResource Text}' StrokeThickness='1.5'/></Button>
+    </Grid>
     <Button x:Name='Target' Style='{StaticResource Plain}' Background='{DynamicResource Bg}' BorderBrush='{DynamicResource Line}' Padding='11,4' FontSize='12.5' HorizontalAlignment='Center' Margin='0,7,0,0' AutomationProperties.Name='Where Freefall may work'>
       <StackPanel Orientation='Horizontal'><TextBlock x:Name='TargetName' MaxWidth='170' TextTrimming='CharacterEllipsis' FontWeight='SemiBold'/><TextBlock x:Name='Note' Foreground='{DynamicResource Muted}' Margin='6,0,0,0'/>
         <Path Data='M0,0 L3.5,3.5 L7,0' Stroke='{DynamicResource Muted}' StrokeThickness='1.5' Margin='7,2,0,0' VerticalAlignment='Center'/></StackPanel></Button>
