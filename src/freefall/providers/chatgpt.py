@@ -9,7 +9,9 @@ What Freefall does and does not do here:
 - It finds `codex` in the usual install folders, then absolute PATH folders
   (never empty, relative or current-folder entries), or takes an absolute
   `codex_bin` / FREEFALL_CODEX_BIN. The file and its folder must be owned by
-  root or the user and not writable by others. It never installs or downloads
+  root or the user and not writable by others (on Windows: only this user,
+  Windows and administrators may change them, it must be an .exe on a local
+  disk, and the real file behind any link is what runs). It never installs or downloads
   it, and every Codex command runs with that one path, a trimmed environment
   (no API keys) and the home or an empty folder as working folder.
 - It never reads, copies or forwards the user's Codex credentials. It only
@@ -41,6 +43,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from collections import deque
 from glob import glob
 from pathlib import Path
@@ -49,13 +52,18 @@ from typing import Any, AsyncIterator, Callable, Sequence
 from .. import __version__
 from .base import Delta, Frame, Message, ProviderError, StreamTiming, ToolSpec
 
+WINDOWS = sys.platform == "win32"
+if WINDOWS:
+    from .._win32_trust import trust_problem
+
 TOOL_NAME = "freefall_commands"
 MAX_LINES_PER_CALL = 24
 MAX_LINE_CHARS = 2000
 
 TOOL_DESCRIPTION = (
-    "Hand Freefall the next command lines to run on the user's Mac. Each string is one command in the "
-    'Freefall grammar from your instructions (for example: press cmd+t, click 412 230, type "hello", '
+    f"Hand Freefall the next command lines to run on the user's {'Windows PC' if WINDOWS else 'Mac'}. "
+    "Each string is one command in the "
+    f'Freefall grammar from your instructions (for example: press {"ctrl" if WINDOWS else "cmd"}+t, click 412 230, type "hello", '
     'done "summary"). Freefall checks every line with its safety gate before anything happens.'
 )
 TOOL_SPEC: dict[str, Any] = {
@@ -165,12 +173,25 @@ def codex_error(prefix: str, err: Any, model: str | None) -> str:
 # Groups whose members can already act as root (macOS): a folder they may write
 # to is as trusted as a root-owned one. Homebrew's /opt/homebrew/bin is admin-writable.
 _TRUSTED_GIDS = {0, 80}  # wheel, admin
-_SYSTEM_PATH = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+_SYSTEM_PATH = (
+    [os.path.join(os.environ.get("SYSTEMROOT", r"C:\Windows"), "System32")]
+    if WINDOWS
+    else ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+)
 
 
 def _candidate_dirs(home: Path) -> list[str]:
     """Where `codex` usually lives. Searched before PATH, so an earlier PATH
     folder cannot shadow a normal install."""
+    if WINDOWS:
+        # npm's codex.cmd only starts Node, which starts the codex.exe inside the package.
+        npm = home / "AppData/Roaming/npm/node_modules/@openai/codex"
+        return [
+            str(home / "AppData/Local/Programs/OpenAI/Codex/bin"),
+            *sorted(str(p.parent) for p in npm.glob("**/vendor/*windows-msvc/**/codex.exe")),
+            str(home / ".local/bin"),
+            str(home / ".cargo/bin"),
+        ]
     dirs = [
         str(home / ".local/bin"),
         "/opt/homebrew/bin",
@@ -185,8 +206,8 @@ def _candidate_dirs(home: Path) -> list[str]:
 
 
 def ownership_issue() -> str | None:
-    """Windows needs a native ownership check before we can trust a CLI."""
-    if not hasattr(os, "getuid"):
+    """Why no CLI can be trusted on this platform, or None where owners can be checked."""
+    if not WINDOWS and not hasattr(os, "getuid"):
         return (
             "Freefall could not find a trusted Codex CLI because file ownership checks "
             "are unavailable on this platform. Choose another provider."
@@ -198,6 +219,8 @@ def _safe_owner(path: Path) -> bool:
     """Owned by root or this user, not writable by others (or by a group that is not wheel/admin)."""
     if ownership_issue():
         return False
+    if WINDOWS:
+        return trust_problem(path) is None
     try:
         st = path.stat()
     except OSError:
@@ -210,7 +233,11 @@ def _safe_owner(path: Path) -> bool:
 def trusted_executable(path: str | Path) -> str | None:
     """`path` itself (absolute, unresolved) when it is an executable file that
     nobody but root, admins or this user can replace: the file, its folder,
-    and the file and folder a symlink points to. Else None."""
+    and the file and folder a symlink points to. Else None.
+
+    On Windows the answer is the real file instead: installs go through folder
+    links, and running the checked file leaves no link to repoint. Only an .exe
+    counts, since a .cmd would pass the arguments through cmd.exe."""
     p = Path(path)
     if not p.is_absolute():
         return None
@@ -220,8 +247,10 @@ def trusted_executable(path: str | Path) -> str | None:
         return None
     if not real.is_file() or not os.access(real, os.X_OK):
         return None
+    if WINDOWS and real.suffix.lower() != ".exe":
+        return None
     if all(_safe_owner(x) for x in {p.parent, real, real.parent}):
-        return str(p)
+        return str(real if WINDOWS else p)
     return None
 
 
@@ -260,7 +289,7 @@ def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path
         if folder in seen or not _safe_owner(Path(folder)):
             continue
         seen.add(folder)
-        found = trusted_executable(os.path.join(folder, "codex"))
+        found = trusted_executable(os.path.join(folder, "codex.exe" if WINDOWS else "codex"))
         if found:
             return found
     return None
@@ -289,6 +318,24 @@ _ENV_KEEP = {
     "all_proxy",
     "__CF_USER_TEXT_ENCODING",
 }
+if WINDOWS:  # what a Windows program needs to start and to find its own settings
+    _ENV_KEEP |= {
+        "USERPROFILE",
+        "USERNAME",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "PROGRAMDATA",
+        "SYSTEMROOT",
+        "SYSTEMDRIVE",
+        "WINDIR",
+        "COMSPEC",
+        "PATHEXT",
+        "TEMP",
+        "TMP",
+    }
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # no console window on Windows
 
 
 def child_env(codex: str, env: dict[str, str] | None = None, home: Path | None = None) -> dict[str, str]:
@@ -319,7 +366,10 @@ def _run(argv: list[str], timeout: float = 15) -> subprocess.CompletedProcess | 
             argv,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
+            creationflags=_NO_WINDOW,
             stdin=subprocess.DEVNULL,
             env=child_env(argv[0]),
             cwd=str(Path.home()),
@@ -491,6 +541,7 @@ class ProcessTransport(Transport):
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 limit=32 * 1024 * 1024,
+                creationflags=_NO_WINDOW,
             )
         except OSError as exc:
             raise ProviderError(f"could not start the Codex CLI ({exc.strerror or exc})") from exc

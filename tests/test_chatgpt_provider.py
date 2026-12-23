@@ -10,6 +10,7 @@ import json
 import os
 import stat
 import sys
+import zipfile
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -31,9 +32,8 @@ from freefall.types import Frame
 STUB = Path(__file__).with_name("codex_stub.py")
 MSGS = [Message("system", "SYSTEM PROMPT"), Message("user", "Task: open a new Safari tab")]
 FRAME = Frame(b"\xff\xd8jpeg", 64, 40, 0.0)
-# Trusting a Codex rests on POSIX owners and mode bits; on Windows none is
-# trusted (test_doctor_without_posix_ownership_checks), and the stub runs by shebang.
-posix_only = pytest.mark.skipif(sys.platform == "win32", reason="no Codex is trusted on Windows yet")
+# These check POSIX owners, mode bits and PATH rules; tests/test_windows_codex_trust.py has the Windows ones.
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX owners and modes; Windows uses ACLs")
 
 
 @pytest.fixture(autouse=True)
@@ -45,24 +45,37 @@ def _ignore_real_codex_install(monkeypatch):
     monkeypatch.setattr(chatgpt, "_candidate_dirs", lambda home: [d for d in real(home) if d.startswith(str(home))])
 
 
+def make_windows_exe(path: Path, source: str) -> Path:
+    """A real .exe that runs `source`: pip's script launcher, a shebang and a zip."""
+    launcher = pytest.importorskip("pip._vendor.distlib.scripts", reason="needs pip's script launcher").ScriptMaker(
+        None, None
+    )._get_launcher("t")
+    body = BytesIO()
+    with zipfile.ZipFile(body, "w") as z:
+        z.writestr("__main__.py", source)
+    path.write_bytes(launcher + f'#!"{sys.executable}"\n'.encode() + body.getvalue())
+    return path.resolve()
+
+
 @pytest.fixture
 def codex(tmp_path, monkeypatch):
     """A `codex` executable that is the stub, plus its JSONL log. Freefall gives
     Codex a trimmed environment, so the stub's settings travel in a file the
     wrapper loads, not in environment variables."""
-    if sys.platform == "win32":
-        pytest.skip("no Codex is trusted on Windows yet")
     exe = tmp_path / "bin" / "codex"
     exe.parent.mkdir()
     settings = tmp_path / "stub-settings.json"
     log = tmp_path / "codex.jsonl"
-    exe.write_text(
-        f"#!{sys.executable}\nimport json, os, runpy\n"
+    source = (
+        "import json, os, runpy\n"
         f"os.environ.update(json.load(open({str(settings)!r}, encoding='utf-8')))\n"
-        f"runpy.run_path({str(STUB)!r}, run_name='__main__')\n",
-        encoding="utf-8",
+        f"runpy.run_path({str(STUB)!r}, run_name='__main__')\n"
     )
-    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+    if sys.platform == "win32":
+        exe = make_windows_exe(exe.with_suffix(".exe"), source)
+    else:
+        exe.write_text(f"#!{sys.executable}\n{source}", encoding="utf-8")
+        exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
 
     def mode(value):
         settings.write_text(json.dumps({"CODEX_STUB_LOG": str(log), "CODEX_STUB_MODE": value}), encoding="utf-8")
@@ -118,8 +131,9 @@ def unexpected_status(_):
     pytest.fail("doctor must not probe Codex login status")
 
 
-def test_doctor_without_posix_ownership_checks(tmp_path, monkeypatch):
-    """Windows has no getuid. Neither discovery nor an explicit path can establish trust."""
+@posix_only
+def test_doctor_without_ownership_checks(tmp_path, monkeypatch):
+    """A platform without getuid. Neither discovery nor an explicit path can establish trust."""
     exe = make_exe(tmp_path / "bin/codex")
     monkeypatch.delattr(os, "getuid", raising=False)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
@@ -741,7 +755,8 @@ def test_stub_process_round_trip_is_locked_down_on_the_wire(codex):
     assert methods[5] == "thread/start"  # the MCP check (two pages) passes before any thread starts
     start = sent[methods.index("thread/start")]["params"]
     assert Path(start["cwd"]) == codex.home / "data" / "chatgpt-workdir"  # an empty folder, not the user's project
-    assert oct(Path(start["cwd"]).stat().st_mode & 0o777) == "0o700"
+    if sys.platform != "win32":  # Windows keeps no POSIX modes
+        assert oct(Path(start["cwd"]).stat().st_mode & 0o777) == "0o700"
     assert not list(Path(start["cwd"]).iterdir())
 
 
