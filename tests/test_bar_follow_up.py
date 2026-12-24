@@ -400,6 +400,26 @@ def test_a_task_that_fixes_nothing_ends_at_done():
         assert wants_fix(request), request
 
 
+def test_the_wait_for_a_command_is_not_the_tasks_time(monkeypatch):
+    # Real case, 2026-12-24 18:46: a build of seven minutes in a task of seven.
+    monkeypatch.setattr("freefall.brain.loop.WORK_STILL_S", 0.05)
+    monkeypatch.setattr("freefall.brain.loop.CONSOLE_MAX_S", 0.01)
+    monkeypatch.setattr("freefall.brain.loop.CLICK_SHOWS_S", 0.01)
+    replies = ["press return\n"] + ["wait 10\n"] * 4 + ["click 5 5\n", "wait 10\n"] + ['say "Listo."\n'] * 3
+    brain, sent = bar_brain(monkeypatch, replies, ["Proxmox"])
+    turns, seconds, more = brain.cfg.max_turns, brain.cfg.max_seconds, []
+    dispatch = brain._dispatch
+
+    async def ran(cmd, *a, **k):
+        await dispatch(cmd, *a, **k)
+        brain._console_ran = brain._console_ran or cmd.verb == "press"
+
+    brain._dispatch, brain._more_time = ran, more.append
+    asyncio.run(brain.run("compilá caddy"))
+    assert len(more) == 4 and all(s > 0 for s in more), "not the wait after a click"
+    assert brain.cfg.max_turns == turns + 4 and brain.cfg.max_seconds == seconds
+
+
 def test_waiting_for_nothing_is_told(monkeypatch):
     # Real case, 2026-12-24 17:52: four turns waited for an output that was there.
     brain, sent = bar_brain(monkeypatch, ["wait 10\n", "wait 10\n", 'say "Listo."\n'], ["Proxmox"])

@@ -3,6 +3,8 @@
 import asyncio
 import io
 import json
+import shutil
+import subprocess
 import time
 from types import SimpleNamespace
 
@@ -17,17 +19,20 @@ from freefall.decide.local import LocalDecider
 from freefall.safety.gate import TypedLine
 from freefall.safety.killswitch import KillSwitch
 from freefall.server.console import (
+    MASK,
     SECRETS,
     UNKNOWN,
     ConsoleLine,
     about,
+    changes,
     log_hides,
     own_changes,
     recent_changes,
     same_look,
+    tidy,
     why_ask,
 )
-from freefall.server.dispatch import BAR_WAITS_S, NOBODY, SessionBrain, WireGate
+from freefall.server.dispatch import BAR_WAITS_S, CAN_BE_UNDONE, NOBODY, OPEN_IT, SessionBrain, WireGate
 from freefall.server.session import Session
 from freefall.types import Frame
 from brain_host import as_brain_host
@@ -80,7 +85,97 @@ IN = "pct exec 124 -- sh -lc "
     ],
 )
 def test_reading_does_not_ask(line):
-    assert why_ask(line, "chrome") == ""
+    assert why_ask(tidy(line), "chrome") == ""
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "caddy list-modules | grep -i cloudflare",
+        "/usr/bin/caddy list-modules | grep cloudflare",
+        "journalctl -u caddy.service --since -2min --no-pager -n 15",
+        "journalctl --since '-2min' -u caddy",
+        "dpkg -l | grep -E 'caddy|cloudflare'",
+        "xcaddy version; xcaddy build --help | sed -n '1,120p'; go version",
+        "dpkg-query -W caddy",
+    ],
+)
+def test_what_the_task_of_18_43_asked_to_read_runs(line):
+    assert why_ask(line, "chrome") == "" and not changes(line)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "caddy add-package x",
+        "docker exec --help",
+        "go env -w A=1",
+        "docker web rm --help",
+        "xcaddy build",
+        "journalctl --since -2min --vacuum-time=1s",
+    ],
+)
+def test_what_changes_there_still_asks(line):
+    assert why_ask(line, "chrome")
+
+
+def test_a_settings_file_is_shown_without_its_keys():
+    # Real case, 2026-12-24 18:45: a Cloudflare token in a picture sent to the planner.
+    line = "systemctl cat caddy; echo a; grep -nE 'cloudflare|dns' /etc/caddy/Caddyfile\n"
+    assert why_ask(line.strip(), "chrome") == SECRETS, "typed in pieces it asks"
+    typed = tidy(line)
+    assert typed == f"systemctl --no-pager cat caddy; echo a; grep -nE 'cloudflare|dns' /etc/caddy/Caddyfile | {MASK}\n"
+    assert why_ask(typed.strip(), "chrome") == "" and tidy(typed) == typed
+    for shows in (
+        "caddy adapt --config /etc/caddy/Caddyfile 2>&1 | head -5",
+        "docker inspect web",
+        IN + "'cat /etc/caddy/Caddyfile'",
+        "cat /opt/x/docker-compose.yml && ls",
+    ):
+        assert MASK in tidy(shows), shows
+    assert tidy("cat /opt/x/docker-compose.yml && ls").endswith("&& ls")
+    # What a file or a program gets stays whole, and what shows nothing is left alone.
+    for whole in (
+        "cp /etc/caddy/Caddyfile /root/x",
+        "cat /etc/caddy/Caddyfile > /root/x",
+        "sed -i 's/a/b/' /etc/caddy/Caddyfile",
+        "cat /etc/caddy/Caddyfile | tee /root/x",
+        "grep -q dns /etc/caddy/Caddyfile && echo yes",
+        "caddy validate --config /etc/caddy/Caddyfile",
+        "ls -l /etc/caddy",
+    ):
+        assert tidy(whole) == whole, whole
+    # The mask is no way around the question.
+    assert why_ask(f"rm x | {MASK}", "chrome") and why_ask(f"cat /x/.env | {MASK}", "chrome") == SECRETS
+    assert why_ask(f"cat /etc/caddy/Caddyfile; ls | {MASK}", "chrome") == SECRETS
+
+
+@pytest.mark.skipif(shutil.which("sh") is None, reason="no shell here")
+def test_the_mask_hides_keys_and_keeps_the_rest(tmp_path):
+    script = tmp_path / "mask.sh"
+    script.write_bytes(MASK.encode() + b"\n")
+    args = ["sh", script.as_posix()]
+    text = '    acme_dns cloudflare cfat_FAKEfake0123456789FAKEfake0123456789\nPASSWORD: "corta"\nreverse_proxy 10.0.0.2:80\n'
+    out = subprocess.run(args, input=text.encode(), capture_output=True, check=True).stdout.decode().splitlines()
+    assert (
+        out[0].strip() == "acme_dns cloudflare ***" and "corta" not in out[1] and out[2] == "reverse_proxy 10.0.0.2:80"
+    )
+
+
+@pytest.mark.parametrize(
+    "line,typed",
+    [
+        ("systemctl cat caddy", "systemctl --no-pager cat caddy"),
+        ("ls; journalctl -u x -n 5", "ls; journalctl --no-pager -u x -n 5"),
+        (IN + "'systemctl status x'", IN + "'systemctl --no-pager status x'"),
+        ("systemctl status x --no-pager", "systemctl status x --no-pager"),
+        ("systemctl restart x", "systemctl restart x"),
+        ("grep 'systemctl cat' x", "grep 'systemctl cat' x"),
+        ("which journalctl", "which journalctl"),
+    ],
+)
+def test_no_pager_opens(line, typed):
+    assert tidy(line) == typed
 
 
 @pytest.mark.parametrize(
@@ -345,6 +440,13 @@ def test_removing_a_named_file_asks_and_the_rest_stays_refused(monkeypatch):
     assert run(monkeypatch, 'type "rm x"', answer=False)[0] == ["deny"]
 
 
+def test_what_still_runs_is_not_cancelled_at_once(monkeypatch):
+    # Real case, 2026-12-24 18:48: ctrl+c on a build that was going well.
+    build = 'type "xcaddy build"'
+    assert run(monkeypatch, build, "press return", "press ctrl+c", "press ctrl+c")[0][2:] == ["deny", "allow"]
+    assert run(monkeypatch, 'type "ls"', "press return", "press ctrl+c")[0] == ["allow"] * 3
+
+
 def test_the_first_change_is_checked_once(monkeypatch):
     # Something that may only read asks, and leaves the check for the real change.
     assert run(monkeypatch, 'type "foo --check"', checked=False)[0] == ["allow"]
@@ -353,7 +455,7 @@ def test_the_first_change_is_checked_once(monkeypatch):
     assert actions == ["allow", "allow", "deny", "allow", "allow"] and len(asked) == 1
 
 
-async def bar_task(monkeypatch, script, answers=(), titles=()):
+async def bar_task(monkeypatch, script, answers=(), titles=(), asked="corregí el warning"):
     """One task of the bar with the brain the app runs: what ran, what was
     asked, what the planner was told, and how it ended."""
     planner, told = FakeProvider(script=script), []
@@ -375,11 +477,12 @@ async def bar_task(monkeypatch, script, answers=(), titles=()):
         self.only_sensitive = True
 
     monkeypatch.setattr(WireGate, "__init__", bar_gate)
+    request = asked
     ran, asked, seq, answers, titles = [], [], 17, list(answers), list(titles)
     title = "pserver"
     async with client(decider="local", platform="windows") as (ws, s):
         s.only_sensitive = True
-        await send(ws, "input.text.append", text="corregí el warning")
+        await send(ws, "input.text.append", text=request)
         async with asyncio.timeout(20):
             while True:
                 event = json.loads(await ws.recv())
@@ -533,6 +636,34 @@ def test_it_does_not_finish_with_its_own_change_in_place(monkeypatch):
     assert len(told) == 3 and "still in place" not in told[2] and "You answered 'Listo.'" in told[2]
 
 
+def test_a_page_the_user_spoke_of_is_opened_before_it_is_done(monkeypatch):
+    # Real case, 2026-12-24 18:59: "the domains stopped working", and done without opening one.
+    monkeypatch.setattr("freefall.server.dispatch.own_changes", lambda **k: [])
+    monkeypatch.setattr("freefall.brain.loop.CLICK_SHOWS_S", 0.01)
+    fix, finish = 'type "install -m 755 ./caddy /usr/bin/caddy"\npress return\n', 'done "Listo."\n'
+    page = 'open "https://scanopy.lab.example"\n'
+
+    def told(*script, asked="el dominio no abre"):
+        out = asyncio.run(bar_task(monkeypatch, [fix, fix, *script, *[finish] * 4], asked=asked))[2]
+        return [i for i, t in enumerate(out) if OPEN_IT[:12] in t]
+
+    assert len(told()) == 1 and told(page) == []
+    assert told(asked="actualizá caddy") == [], "it is about no page"
+
+
+def test_it_says_that_an_upgrade_can_undo_the_fix(monkeypatch):
+    monkeypatch.setattr("freefall.server.dispatch.own_changes", lambda **k: [])
+
+    def told(fix, answer):
+        script = [f'type "{fix}"\npress return\n'] * 2 + [f'done "{answer}"\n'] * 4
+        out = asyncio.run(bar_task(monkeypatch, script))[2]
+        return sum(CAN_BE_UNDONE[:30] in t for t in out)
+
+    assert told("install -m 755 ./caddy /usr/bin/caddy", "Listo.") == 1
+    assert told("install -m 755 ./caddy /usr/bin/caddy", "Listo; la próxima actualización lo puede deshacer.") == 0
+    assert told("cp /usr/bin/caddy /root/caddy.bak", "Listo.") == 0
+
+
 def test_a_log_since_another_time_is_the_same_look():
     looks = ("-n 15", "-n 20", "--since '5 minutes ago'", "--since -2min -n 15", '--since="10 min ago"')
     assert len({same_look(f"journalctl -u x.service --no-pager {how}") for how in looks}) == 1
@@ -667,6 +798,13 @@ def test_the_record_has_the_commands_and_not_a_password(tmp_path, monkeypatch):
     kept = (tmp_path / "t" / "console.txt").read_text("utf-8")
     assert "pct list" in kept and "[15 chars]" in kept and kept.count("\n") == 5
     assert "hunter2" not in kept
+    for line in (
+        "xcaddy build --with github.com/caddy-dns/cloudflare",
+        "install -m 0755 ./caddy /usr/bin/caddy",
+        "./caddy list-modules",
+    ):
+        sent_images.keep_console(line)
+        assert line in (tmp_path / "t" / "console.txt").read_text("utf-8")
 
 
 def test_a_click_on_what_has_changed_is_not_asked_and_noise_is_no_change(monkeypatch):

@@ -34,10 +34,13 @@ def keep_told(text: str) -> None:
 # Commands a console line in the record is kept whole for. Anything else (a
 # password typed at a prompt) is kept as its length.
 _KNOWN = re.compile(
-    r"\s*(sudo |pct |qm |docker |systemctl |service |journalctl |cat |ls\b|cd |grep |find |sed |awk |head |tail |echo |tee |"
+    r"\s*(?:/[\w./-]*/|\./)?(sudo |pct |qm |docker |systemctl |service |journalctl |cat |ls\b|cd |grep |find |sed |awk |head |tail |echo |tee |"
     r"cp |mv |rm |mkdir |chmod |chown |ln |touch |apt |apt-get |dpkg |ip |ss |ps\b|kill |sh |bash |ssh |git |nano |vi |"
     r"command |timeout |for |if |while |set |test |env |pvesm |ping |dig |curl |stat |du |df\b|free\b|psql |sqlite3 |"
-    r"caddy |nginx |ufw |iptables |reboot\b|shutdown\b|clear\b|printf |export |curl |wget |npm |pip |python\S* |[A-Z][a-z]+-[A-Z]\w+)"
+    r"caddy |nginx |ufw |iptables |reboot\b|shutdown\b|clear\b|printf |export |curl |wget |npm |pip |python\S* |"
+    r"install |xcaddy |go |make |cargo |update\b|pgrep |pkill |apt-cache |apt-mark |snmp\w+ |openssl |tar |unzip |diff |"
+    r"sort |wc |tr |cut |file |type |which |readlink |hostname|uptime|date|nc |ln |crontab |chroot |pveam |pvesh |"
+    r"podman |compose |sleep |true\b|[\w./-]+ (?:version|--version|--help)\b|[A-Z][a-z]+-[A-Z]\w+)"
 )
 _ASSIGNS = re.compile(
     r"(?i)(\w*(?:passw\w*|pwd|secret|token|api_?key)\w*['\"]?\s*[=: ]\s*)('[^']*'|\"[^\"]*\"|[^\s'\"]+)"

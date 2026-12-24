@@ -37,7 +37,7 @@ _ANY = frozenset(
     "ls dir cat head tail grep egrep fgrep zgrep zcat wc stat du df free uptime whoami id groups uname pwd echo ps "
     "pgrep netstat lsblk lscpu lsusb lspci lsmod lsof which whereis dig nslookup ping traceroute tracepath nproc "
     "readlink realpath basename dirname cut tr column cmp md5sum sha256sum strings nl tac true false test cd sleep "
-    "jq clear last who findstr tasklist systeminfo ver pveversion apt-cache snmpget snmpwalk getent".split()
+    "jq clear last who findstr tasklist systeminfo ver pveversion apt-cache dpkg-query snmpget snmpwalk getent".split()
 )
 _CMDLETS = frozenset(
     "get-content get-childitem get-item get-itemproperty get-process get-service get-date get-location get-help "
@@ -57,7 +57,9 @@ _SHOWS = {
     "git": "status",
     "hostnamectl": "status",
     "timedatectl": "status show",
-    "caddy": "validate version",
+    "caddy": "validate version list-modules build-info",
+    "xcaddy": "version help",
+    "go": "version",
 }
 # Every argument must match, where some would change something.
 _ONLY = {
@@ -109,6 +111,68 @@ _SED = re.compile(r"(\d+|\$|/[^/]*/)?(,(\d+|\$|/[^/]*/))?p")
 _XARGS = frozenset("grep cat ls head tail wc stat md5sum sha256sum basename dirname".split())
 _PREFIX = re.compile(r"(SYSTEMD_PAGER|PAGER|GIT_PAGER)=(cat)?|(LC_ALL|LANG)=[\w.-]*")
 _QUOTES = "\u2018\u2019\u201a\u201b\u201c\u201d\u201e"  # PowerShell reads these as ' and "
+
+
+# Settings files that often hold a token in the middle of plain lines, and the
+# commands that print them. What they show goes to the planner in a picture.
+_CONFIG = re.compile(
+    r"Caddyfile|/etc/caddy\b|\bcaddy adapt\b|compose[\w.-]*\.ya?ml|\bcompose config\b|\bdocker inspect\b|"
+    r"\b(config|settings|configuration|application|secrets)\.(json|ya?ml|toml|ini|php|py|properties)\b"
+)
+_PRINTS = re.compile(
+    r"\b(cat|tac|head|tail|[ef]?grep|sed|awk|nl|cut|strings|jq|diff|sort|uniq|less|more|caddy adapt|compose config|"
+    r"docker inspect)\b"
+)
+# Only says whether, how many or in which file.
+_PRINTS_NONE = re.compile(r"\bgrep\s+(-\w+\s+)*-\w*[qcl]|\bsed\b[^|]*\s(-\w*i|--in-place)")
+# Long runs of letters and digits, and what follows a name like "token".
+MASK = "sed -E -e 's/[[:alnum:]_-]{24,}/***/g' -e 's/((pass|secret|token|api_?key)[[:alnum:]_]*[\": =]+)[^\", ]+/\\1***/Ig'"
+_SHOWS_UNITS = r"systemctl(?=\s+(?:-\S+\s+)*(?:cat|status|show|list-[a-z-]+|--failed)\b)|journalctl(?=\s|$)"
+_PAGES = re.compile(
+    r"((?:^|[;|&\n]|--)\s*(?:sudo\s+)?|\bsh\s+-l?c\s+['\"]\s*)(" + _SHOWS_UNITS + r")(?![^;|&\n]*--no-pager)"
+)
+
+
+def _statements(text: str) -> list[str]:
+    """`text` cut at each ; && || and line break outside quotes, with what
+    cuts it in between (every second entry)."""
+    out, quote, i = [""], "", 0
+    while i < len(text):
+        c = text[i]
+        if c == "\\" and quote != "'":
+            out[-1] += text[i : i + 2]
+            i += 2
+            continue
+        quote = "" if c == quote else c if not quote and c in "'\"" else quote
+        n = 0 if quote or c == quote else 2 if text[i : i + 2] in ("&&", "||") else 1 if c in ";\n" else 0
+        if n:
+            out += [text[i : i + n], ""]
+        else:
+            out[-1] += c
+        i += n or 1
+    return out
+
+
+def _bare(part: str) -> bool:
+    """Whether a statement prints a settings file as it is."""
+    if not _CONFIG.search(part) or not _PRINTS.search(part) or _PRINTS_NONE.search(part):
+        return False
+    at = part.rfind("| " + MASK)
+    return at < 0 or _CONFIG.search(part, at) is not None
+
+
+def tidy(text: str) -> str:
+    """A command for a console in a page as it is typed: no pager to get stuck
+    in, and no token in what a settings file shows."""
+    text = _PAGES.sub(r"\1\2 --no-pager", text)
+    parts = _statements(text)
+    for i in range(0, len(parts), 2):
+        whole = _QUIET.sub(" ", parts[i])
+        # What goes to a file or another program has to stay whole.
+        if _bare(parts[i]) and not re.search(r">|\btee\b|\bxargs\b|<<", whole):
+            kept = parts[i].rstrip()
+            parts[i] = f"{kept} | {MASK}{parts[i][len(kept) :]}"
+    return "".join(parts)
 
 
 class _Unread(ValueError):
@@ -225,6 +289,8 @@ def _reads(words: list[_Word], depth: int) -> bool:
     if len(words) == 2 and words[1] in ("--help", "--version") and re.fullmatch(r"[\w.-]+", words[0]):
         return True
     name, args = re.sub(r"^/(usr/)?s?bin/", "", words[0]), words[1:]
+    if name in _SHOWS and len(args) == 2 and args[1] == "--help" and re.fullmatch(r"(?!exec|run)[a-z-]+", args[0]):
+        return True
     if name.lower() in _CMDLETS or name in _ANY:
         return True
     if name in ("sh", "bash", "dash"):
@@ -273,7 +339,9 @@ def _reads(words: list[_Word], depth: int) -> bool:
     if name == "command":
         return args[:1] == ["-v"]
     if name == "journalctl":
-        return all(_JOURNAL.fullmatch(a) for a in args)
+        # The time after --since may start with a "-": -2min.
+        after = [b for a, b in zip(["", *args], args) if a not in ("--since", "--until", "-S", "-U")]
+        return all(_JOURNAL.fullmatch(a) for a in after)
     if name == "find":
         runs = _find_runs(args)
         return not any(a.expands for a in args) and (runs is None or bool(runs) and _reads(runs, depth + 1))
@@ -392,19 +460,21 @@ def why_ask(text: str, app: str | None = None) -> str:
     """Why running `text` asks first, or "" when all of it only reads (or
     restarts a service)."""
     if app in _BROWSERS:
+        bare = any(_bare(p) for p in _statements(text)[::2])
+        text = text.replace(" | " + MASK, "")
         text = _ENVIRON.sub("grep --include=.env ", text)
     try:
         if not _line_reads(text, app not in _BROWSERS):
             return CHANGES
     except _Unread:
         return CHANGES
-    return SECRETS if _shows_secret(text) else ""
+    return SECRETS if app in _BROWSERS and bare or _shows_secret(text) else ""
 
 
 # Lines that surely change something, among those not known to only read.
 _WRITES = re.compile(
     r"\bsed\b[^|;]*\s(-\w*i|--in-place)|>(?!\s*/dev/null|&|\()|\b(rm|mv|cp|tee|ln|touch|mkdir|chmod|chown|truncate|dd|"
-    r"install|apt|apt-get|dpkg|pip|npm|crontab|useradd|usermod|passwd|kill|pkill|reboot|shutdown|halt|poweroff)\s"
+    r"install|apt(?!\s+(list|show|policy|search)\b)|apt-get|dpkg(?!\s+-[lLsS])|xcaddy(?!\s+(version|help|-|build --help))|pip|npm|crontab|useradd|usermod|passwd|kill|pkill|reboot|shutdown|halt|poweroff)\s"
     r"|\b(systemctl|service|docker|pct|qm|compose)\b[^|;&]*\s(start|stop|restart|reload|enable|disable|mask|unmask|edit|set|"
     r"set-property|up|down|create|destroy|update|pull|run|kill|revert)\b"
 )
@@ -486,7 +556,8 @@ def own_changes(now: float | None = None, this_task: bool = False) -> list[tuple
             at, _, command = line.partition(" ")
             if (
                 re.match(
-                    r"(asked|refused|checked first|repeated|split|told|in place|sent|replied): |\[\d+ chars\]$", command
+                    r"(asked|refused|checked first|repeated|split|still running|told|in place|sent|replied): |\[\d+ chars\]$",
+                    command,
                 )
                 or why_ask(command, "chrome") != CHANGES
                 or not changes(command)
@@ -531,6 +602,7 @@ _MOVES = {"pageup", "pagedown"}
 def same_look(line: str) -> str:
     """A command without what does not make it another one: the headings it
     prints, how many lines of a log it takes or since when."""
+    line = line.replace(" | " + MASK, "").replace(" --no-pager", "")
     parts = re.split(r"\s*(?:;|&&)\s*", line.strip())
     size = r"""\s+(-n ?\d+|--lines=\d+|(--since|-S)[ =]?('[^']*'|"[^"]*"|\S+))"""
     looks = [re.sub(size, "", p).replace(".service", "") for p in parts if not re.match(r"(printf|echo)\b[^|>]*$", p)]
@@ -577,9 +649,11 @@ class ConsoleLine:
         (key,) = keys if len(keys) == 1 else ("",)
         return "it answers a program in a console" if len(key) == 1 and key not in _PAGER else ""
 
-    def as_typed(self, text: str) -> str:
+    def as_typed(self, text: str, app: str | None = None) -> str:
         """`text` with a Tab inside quotes written \\t: the key would ask the
         shell to complete a name, and the Tab would be lost."""
+        if self.text == "" and app in _BROWSERS:
+            text = tidy(text)
         if self.text is None or "\t" not in text:
             return text
         out = ""

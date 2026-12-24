@@ -246,12 +246,14 @@ CONSOLE_MAX_S = 4.0
 CLICK_SHOWS_S = 2.5  # how long a click may take to show on a page
 CLICK_MAX_S = 5.0
 CONSOLE_STILL = (
-    "The console stopped writing after your command. If the prompt shows again below the output, the command is over and "
-    "that is all of it: read it now, do not wait for more."
+    "Look at the last line of the console. A prompt there (root@NAME) means that the command is over and all its output is "
+    "there: read it, do not wait. No prompt there means that it still runs: wait for it, do not cancel it."
 )
 WAITED = (
-    "You waited and the screen is still the same: there is nothing more to come. Read what it shows and go on, do not wait "
-    "again."
+    "You waited and the screen is still the same. If the last line of the console is a prompt (root@NAME), or this is no "
+    "console, there is nothing more to come: read what it shows and go on. If there is no prompt, the command still runs: "
+    "a download, a build or an upgrade can show nothing for minutes. Do not cancel it, wait again; that time is not "
+    "taken from the task."
 )
 FIXES = re.compile(
     r"\b(corr[eií]g|corre[gj]|arregl|soluci|resolv|resuelv|repar|actualiz|fix|repair|solve|resolve|correct|updat|upgrad)",
@@ -259,6 +261,9 @@ FIXES = re.compile(
 )
 
 
+# While a command runs in a console and the model only waits: look again after
+# this long without a change, or this long in all. In one task this much is free.
+WORK_STILL_S, WORK_LOOK_S, WORK_FREE_S = 20.0, 60.0, 1800.0
 ONLY_LOOKED_AT = 8  # turns without a change in a task that asks for a fix, before the model is told
 ONLY_LOOKED = (
     f"{ONLY_LOOKED_AT} turns and nothing is fixed yet: you only looked. Stop studying all the items together. Take the one "
@@ -801,6 +806,8 @@ class Brain:
         self._no_news = 0  # turns without a note
         self._did_before = self._did()
         self._been_away = False  # another window than the first was in front
+        self._command_runs = False  # a console got a command, and since then the model only waited
+        self._work_waited = 0.0  # seconds of such waits that did not count
         self._console_ran = False  # the turn ended with a Return in a console
         self._last_word = False  # in circles too long: the next reply ends the task
         self._refused_streak = 0  # turns in a row that ran nothing because every line was refused
@@ -2306,6 +2313,27 @@ class Brain:
             if got is None:
                 return
 
+    def _more_time(self, seconds: float) -> None:
+        """`seconds` that do not count for the task's limit."""
+        self.cfg.max_seconds += seconds
+
+    async def _wait_for_command(self, began: float) -> None:
+        """The turn only waited for a command: give it time here, not in one
+        request after another, and do not count the turn or its time."""
+        until, before = self.clock.now() + WORK_LOOK_S, circles.thumb(self._planned_on)
+        moved = self.clock.now()
+        while (now := self.clock.now()) < min(until, moved + WORK_STILL_S) and not self._stopping():
+            newest = self.ring.newest()
+            shown = newest is not None and not circles.alike(before, circles.thumb(newest))
+            if shown:
+                before, moved = circles.thumb(newest), now
+            await asyncio.sleep(min(1.0, WORK_STILL_S))
+        spent = min(self.clock.now() - began, WORK_FREE_S - self._work_waited)
+        if spent > 0:
+            self._work_waited += spent
+            self.cfg.max_turns += 1
+            self._more_time(spent)
+
     def _waited_for_nothing(self) -> bool:
         """This turn only waited, and the screen is the one it was planned on."""
         verbs, now = self._turn_verbs - {"note"}, self.ring.newest()
@@ -2423,7 +2451,8 @@ class Brain:
             "each item, what fixes it, what you need. If it is right, write the same say again. If an item asks for "
             "something you can do from here (an upgrade, a setting nothing advises against), it is not finished: do it "
             "now. Never answer that a step needs the user's approval: send the command, and Freefall asks them. If you "
-            "say that something is not there or not running, name where you looked: on a server with several machines "
+            "say that something is not there or not running, name where you looked. If the user said that a page or a domain does not open, open it "
+            "and see it load before you say it works, and say so if a later upgrade can undo your fix. On a server with several machines "
             "or containers, first look at their list for one with that name. " + self._did()
         )
         self.feedback.append(told)
@@ -3384,6 +3413,7 @@ class Brain:
                 self.print(f"stopped: {result.error}")
                 break
             turn += 1
+            began = self.clock.now()
             late = self.clock.now() - start > self.cfg.max_seconds - LAST_TURN_S
             if self.cfg.circles and not self._last_word and turn > 1 and (late or turn == self.cfg.max_turns):
                 self._last_word = out_of_turns = True
@@ -3633,7 +3663,15 @@ class Brain:
                 result.status, result.summary = "done", summary
                 break
             # Let the screen react before the next observation.
-            clicked = self._last_mutating_cmd is not None and self._last_mutating_cmd.verb in ("click", "double")
+            clicked = self._last_mutating_cmd is not None and self._last_mutating_cmd.verb in (
+                "click",
+                "double",
+                "press",
+            )
+            only_waits = "wait" in self._turn_verbs and self._turn_verbs <= {"wait", "note"}
+            self._command_runs = self._bar() and (self._console_ran or self._command_runs and only_waits)
+            if self._command_runs and only_waits and self._planned_on is not None:
+                await self._wait_for_command(began)
             await self._settle()
             if self._console_ran:
                 self._console_ran = False
@@ -3673,7 +3711,7 @@ class Brain:
                         self.feedback.append(did)
                     sent_images.keep_told(told)
                     self._log("circles", turn=turn, last=self._last_word)
-                if self._learnt_nothing() and not told:
+                if not self._command_runs and self._learnt_nothing() and not told:
                     self.feedback.append(circles.NOTHING_NEW)
                     sent_images.keep_told(circles.NOTHING_NEW)
                     sent_images.keep_event(f"{circles.NOTHING_NEW_AT} turnos sin nada nuevo: que anote o responda")

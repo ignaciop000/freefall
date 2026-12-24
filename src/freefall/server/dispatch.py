@@ -50,7 +50,19 @@ from ..safety.gate import (
     search_or_address_field,
 )
 from ..tasks.routines import Recording
-from .console import BROWSERS, CHANGES, ConsoleLine, about, changes, log_hides, own_changes, same_look, removes_files
+from ..brain.sent_images import command_lines
+from .console import (
+    BROWSERS,
+    CHANGES,
+    ConsoleLine,
+    about,
+    changes,
+    log_hides,
+    own_changes,
+    removes_files,
+    same_look,
+    why_ask,
+)
 
 
 def target(cmd, frame):
@@ -217,11 +229,33 @@ BEFORE_DONE = (
     "-2min --no-pager -n 15. A service that is active, or a log of another one without errors, proves nothing.\n"
     "- If the error is still there the task is not done: go on. If you saw that it is gone, or no console is within "
     "reach, or the task had nothing to do with this, send your last reply again, with what is left to do.\n"
+    '- If the user said that a page or a domain does not open, open it now (open "https://...") and see it load: a '
+    "service that is active is no proof. If a later upgrade can undo your fix (you replaced a file that a package owns), "
+    "say so in your answer, and how to keep it.\n"
     "- Compare what the user showed you with how it is now: say which problems are gone, which stay and which are new. "
     "Say for each thing the user asked about whether it is fixed, better left and why, or what is missing; one you can "
     "still fix from here (an upgrade too) is not finished: do it now. "
     "If a fix brought another problem back, do not undo it again: tell the user both ways, what each costs, and which "
     "one is in place now."
+)
+# The user's words for something that is seen in a browser.
+PAGES = re.compile(r"\b(domini|domain|p[aá]gina|page|sitio|site|web\b|url|https?:|certificad)", re.IGNORECASE)
+OPEN_IT = (
+    "Not done yet: the user said that a page or a domain does not work, and you have not opened one since your fix. "
+    'Write open "https://NAME" now, with a name from the service\'s settings, your notes or a tab. A tab that was open '
+    "before still shows what it loaded then, so going to it proves nothing. If the page loads, finish. If it does not, go "
+    "on. Your last answer must say three things: what was wrong and what you did, which page you saw load, and, if you "
+    "replaced a file that a package owns, that the next upgrade of the package can undo it and how to avoid that."
+)
+# A file of a package put in place by hand, and an answer that says what that means.
+OWNED = re.compile(
+    r"\b(install|cp|mv|ln)\b[^;|&]*\s/(usr/(s?bin|lib|share)|s?bin|lib)/(?!local)\S+\s*($|[;|&])", re.MULTILINE
+)
+SAYS_UPGRADE = re.compile(r"actualizaci|actualic|actualiz[aeo]|pr[oó]xima|upgrad|\bapt\b|next update", re.IGNORECASE)
+CAN_BE_UNDONE = (
+    "One thing is missing in your answer: you replaced a file that a package may own, so the next upgrade of that package "
+    "can bring the old problem back. Send the same answer again in the user's language with one more sentence that says so "
+    "and how to avoid it (on Debian apt-mark hold PACKAGE, which also holds back its security fixes). Run nothing more."
 )
 STILL_THERE = (
     "- These changes of yours are still in place:\n{}\n  Undo now each one that has to do with what the user reported, "
@@ -236,6 +270,11 @@ REPEATED = (
 ONE_LOOK = (
     "was not run: the log at its end pushes what comes before it off the screen. Run the first part alone, note what it "
     "shows, and the log in a line of its own."
+)
+CANCELS = (
+    "was not run: it would cancel the command you started, which may still be working. A download, a build or an "
+    "upgrade can show nothing for minutes. If the last line is not a prompt (root@NAME), wait for it (wait 10000). "
+    "Only if the console shows an error, a question or a pager, or it stood still for more than 10 minutes, send ctrl+c again."
 )
 LOOK_FIRST = (
     "was not run: the screen is another one since your click. Look at the screenshot first: the prompt in the console "
@@ -313,6 +352,7 @@ class WireGate(SafetyGate):
         self.unanswered = False  # nobody answered the last question
         self.approved: tuple | None = None  # a yes for a line that did not run yet
         self.removal: str | None = None  # a line that removes named files: asks
+        self.working = ""  # the last command that may take long, until something else is typed
         self.among_keys: str | None = None  # the window where it opened a list of credentials
 
     async def assess(self, cmd, frame=None, context="", *args, **kwargs):
@@ -486,7 +526,7 @@ class WireGate(SafetyGate):
                     self.tell = ONE_LOOK
                     sent_images.keep_console(whole, "split: ")
                     return Verdict("deny", "a log hides the rest")
-                if cmd.verb == "type" and (typed := self.console.as_typed(a["text"])) != a["text"]:
+                if cmd.verb == "type" and (typed := self.console.as_typed(a["text"], app)) != a["text"]:
                     a["text"], cmd.raw = typed, f"type {quote(typed)}"  # the client types `raw`
                 why = self.console.ask_type(a["text"], app)
                 if why == CHANGES and not self.checked and changes((self.console.text or "") + a["text"]):
@@ -496,6 +536,10 @@ class WireGate(SafetyGate):
             elif returns:
                 why = self.console.ask_return(app)
             else:
+                if keys == {"control", "c"} and self.working:
+                    sent_images.keep_console(self.working, "still running: ")
+                    self.working, self.tell = "", CANCELS  # said once
+                    return Verdict("deny", "it would cancel a command")
                 why = self.console.ask_key(keys)
             return Verdict("confirm", f"in a console: {why}") if why else Verdict("allow", "it reads or restarts")
         if keys_in:
@@ -652,6 +696,7 @@ class WireGate(SafetyGate):
             self.console.key(self.keys_down(cmd))
         if ran:
             self.ran += ran + "\n"
+            self.working = ran if why_ask(ran, self.console_app) else ""
             if changes(ran):
                 self.looks.clear()
             elif look := same_look(ran):
@@ -895,6 +940,8 @@ class SessionBrain(Brain):
     _recoveries = 0
     _told = 0
     _left_checked = False
+    _page_checked = False
+    _upgrade_told = False
     unwritten = False  # the last text was refused and nothing was typed since
     stops_on_refused_line = False  # _dispatch below stops or recovers on each line
 
@@ -909,10 +956,13 @@ class SessionBrain(Brain):
     def _has_changed(self) -> bool:
         return changes(getattr(self.gate, "ran", ""))
 
+    def _more_time(self, seconds: float) -> None:
+        self.executor.s.waited_for_user(seconds)
+
     def _did(self) -> str:
         if not getattr(self.gate, "only_sensitive", False):
             return ""
-        ran = [line for line in self.gate.ran.splitlines() if line and changes(line)]
+        ran = [line for line in command_lines(self.gate.ran) if line.strip() and changes(line)]
         if not ran:
             return (
                 "In this task you ran no console command that changes something. Do not say that you set, removed or "
@@ -920,12 +970,36 @@ class SessionBrain(Brain):
             )
         return (
             "All you changed in this task, in a console: "
-            + "; ".join(sent_images.masked(f'type "{r}"')[6:-1] for r in ran[-6:])
+            + "; ".join(sent_images.masked(f"type {quote(r)}")[6:-1] for r in ran[-6:])
             + "."
         )
 
+    def _page_unseen(self) -> bool:
+        """Whether the user spoke of a page, this task changed something, and
+        no page was opened after it."""
+        if not self._bar() or not self._has_changed():
+            return False
+        s = self.executor.s
+        asked = [self.task, *(q for q, *_ in [*getattr(s, "earlier", []), *getattr(s, "history", [])][-2:])]
+        if not PAGES.search(" ".join(asked)):
+            return False
+        for line in reversed(self.confirmed):
+            if re.match(r"open \W?https?:", line) and "(ok" in line:
+                return False
+            if line.startswith(("type", "write")) and "(ok" in line and changes(line):
+                return True
+        return True
+
     def _leftover(self) -> str | None:
         gate = self.gate
+        if self._left_checked and not self._page_checked and self._page_unseen():
+            self._page_checked = True
+            return OPEN_IT
+        if self._left_checked and not self._upgrade_told and OWNED.search(gate.ran):
+            self._upgrade_told = True
+            answer = " ".join([self._done_summary or "", *self.said[-1:]])
+            if not SAYS_UPGRADE.search(answer):
+                return CAN_BE_UNDONE
         if self._left_checked or not getattr(gate, "only_sensitive", False):
             return None
         left = [(text, items) for text, _, items in own_changes(this_task=True) if items]
