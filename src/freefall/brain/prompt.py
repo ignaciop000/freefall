@@ -136,6 +136,21 @@ OPEN_COMMAND_LINE = (
     "copy X Y W H              (copy that part of the screenshot to the clipboard as a picture; paste it with press cmd+v)\n"
 )
 
+# The Windows client opens things itself in whole-screen Drive. Without these
+# lines the model reached for Start or ctrl+l and typed into whatever window
+# had the focus: the user's own terminal.
+_WINDOWS_START_LINE = (
+    "- Press win to open Start, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps."
+)
+_WINDOWS_OPEN_LINES = """- To open a web page, write open "https://..." (it opens in the user's browser). To open an app or a folder, or to switch to an app, write open "Name" (open "Notepad", open "Downloads"). Never use Start, alt+tab or the address bar for that.
+- The window in front when a task starts is the user's own work, often a terminal. Never type or press keys in it unless the task is about it: open what the task needs first, end the turn, and type only once the screenshot shows that window in front.
+- An editor often opens with the user's last file (Notepad does). To write something new, press ctrl+n first and end the turn; never add to a file the task does not name.
+- Once a browser is in front, ctrl+l focuses its address bar and ctrl+t opens a new tab."""
+WINDOWS_OPEN_COMMAND_LINE = (
+    'open "https://example.com" (open a web page in the browser; encode spaces as %20)\n'
+    'open "Name"               (open an app or folder, or switch to an app: open "Notepad")\n'
+)
+
 # Background mode acts inside one app at a time without the user's focus or
 # pointer. Said every turn, because a model's habit is Spotlight first.
 BACKGROUND_HINT = (
@@ -259,6 +274,7 @@ def system_prompt(
     platform: str | None = None,
     language: str = "",
     app_client: bool = False,
+    opens: bool = False,
     draw: bool = True,
     draw_visible: bool = False,
 ) -> str:
@@ -266,6 +282,8 @@ def system_prompt(
 
     app_client: the Freefall app executes the lines (it has `open "Name"`):
     on macOS the prompt lists it and stops suggesting Spotlight.
+
+    opens: the Windows client on the whole screen runs `open` too.
 
     pointer: add the `point "..."` line. Its instruction carries no
     coordinates, so it reads the same in every space.
@@ -285,6 +303,10 @@ def system_prompt(
     if app_client and not guide and platform == "macos":
         prompt = prompt.replace(_MAC_SPOTLIGHT_LINE, _MAC_OPEN_LINES).replace(
             "wait MS ", OPEN_COMMAND_LINE + "wait MS ", 1
+        )
+    if opens and not guide and platform == "windows":
+        prompt = prompt.replace(_WINDOWS_START_LINE, _WINDOWS_OPEN_LINES).replace(
+            "wait MS ", WINDOWS_OPEN_COMMAND_LINE + "wait MS ", 1
         )
     if not draw:
         prompt = prompt.replace(DRAW_SECTION, "")

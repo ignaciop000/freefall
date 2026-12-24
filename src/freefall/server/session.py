@@ -1030,6 +1030,7 @@ class Session:
                 guide=guide,
                 platform=self.platform,
                 app_client=not self.local,
+                opens=not self.local and not self.target_app and self.mode in ("drive", "dry-run"),
                 background=self.mode == "background",
                 private_drive=self.mode == "drive" and self.capture_mode == "app" and bool(self.target_app),
                 # Drawing is a client feature: only a client that says it

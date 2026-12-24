@@ -919,6 +919,7 @@ impl<T: Transport> Client<T> {
         let kind = match target {
             OpenTarget::App { .. } => "app",
             OpenTarget::Folder { .. } => "folder",
+            OpenTarget::Link { .. } => "url",
         };
         if dry_run {
             return Ok(json!({ "via": "dry-run", "open": kind }));

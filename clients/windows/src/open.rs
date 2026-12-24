@@ -9,6 +9,7 @@
 //! - A path opens only when it is an existing folder on a drive, never a file,
 //!   and never `\\server\share`: just looking at one would send the user's
 //!   credentials to that server.
+//! - A web page opens in the user's browser: http and https only.
 //! - Consoles, script hosts, the Run box and the registry editor never open,
 //!   nor does Freefall itself ([`blocked`]): typing there runs commands.
 //! - An app that is already running is brought forward, not started twice.
@@ -215,9 +216,19 @@ fn on_drive(path: &str) -> bool {
     matches!(path.as_bytes(), [d, b':', b'\\', rest @ ..] if d.is_ascii_alphabetic() && !rest.iter().any(|c| matches!(c, b':' | b'"')))
 }
 
+/// An http or https address, whole and plain: it goes to the shell as is.
+fn is_link(low: &str) -> bool {
+    let rest = low.strip_prefix("https://").or_else(|| low.strip_prefix("http://"));
+    let plain = |c: char| !c.is_whitespace() && !c.is_control() && !matches!(c, '"' | '\\' | '<' | '>');
+    rest.is_some_and(|r| r.starts_with(|c: char| c.is_alphanumeric()) && r.chars().all(plain))
+}
+
 pub fn resolve(name: &str, sys: &dyn System) -> Result<OpenTarget, String> {
     let name = name.trim();
     let low = name.to_lowercase();
+    if is_link(&low) {
+        return Ok(OpenTarget::Link { url: name.into() });
+    }
     let folder = |path: String| {
         let path = path.replace('/', "\\");
         if on_drive(&path) && sys.is_folder(&path) {
@@ -326,6 +337,32 @@ mod tests {
             ]
             .map(String::from)
             .into()
+        }
+    }
+
+    #[test]
+    fn a_web_page_is_a_whole_http_address_and_nothing_else() {
+        let link = |url: &str| Ok(OpenTarget::Link { url: url.into() });
+        for url in [
+            "https://clarin.com",
+            "http://a.example/x?q=1%202#z",
+            "HTTPS://Clarin.com/",
+        ] {
+            assert_eq!(resolve(url, &start()), link(url));
+        }
+        for other in [
+            "https://",
+            "https:///x",
+            "https://a b.example",
+            "https://a.example/\"x",
+            "https://a.example\\x",
+            "file:///C:/Windows/system32/cmd.exe",
+            "ms-settings:privacy",
+            "javascript:alert(1)",
+            "mailto:a@b.example",
+            "clarin.com",
+        ] {
+            assert_eq!(resolve(other, &start()), Err(NOT_FOUND.into()), "{other}");
         }
     }
 

@@ -146,9 +146,13 @@ def _reported_name(name: str) -> str:
 
 # Whole-screen Drive that asks only before sensitive steps. Return sends, or
 # runs a command, in these apps whatever has the focus (program names)...
-RETURN_ACTS_IN = frozenset(
+CONSOLES = frozenset(
+    "cmd powershell pwsh powershell_ise windowsterminal openconsole conhost wsl bash mintty putty alacritty "
+    "wezterm-gui".split()
+)
+RETURN_ACTS_IN = CONSOLES | frozenset(
     "whatsapp whatsapp.root telegram slack discord teams ms-teams signal skype messenger zoom outlook olk hxoutlook "
-    "thunderbird cmd powershell pwsh powershell_ise windowsterminal openconsole conhost wsl bash mintty putty".split()
+    "thunderbird".split()
 )
 # ...and elsewhere in a field with a name like these (web chat, comments).
 COMPOSES = re.compile(
@@ -229,9 +233,15 @@ class WireGate(SafetyGate):
                 dialog = "" if BACKS_OUT.match(element_name(e)) else element_dialog(e)
                 if any(LOSES.search(n) for n in element_names(e)) or LOSES.search(dialog) or REPLACES.search(dialog):
                     return Verdict("confirm", element_describe(e))
+        # The user's terminal, or one inside an editor: words meant for another window end up as commands.
+        terminal = app in CONSOLES or any(
+            re.search(r"\bterminal\b", n, re.IGNORECASE) for n in element_names(els[0] if els else {})
+        )
+        if text and terminal:
+            return Verdict("confirm", "it types in a console")
         if returns:
-            if app in RETURN_ACTS_IN:
-                return Verdict("confirm", f"Return in {app} sends or runs what is typed")
+            if terminal or app in RETURN_ACTS_IN:
+                return Verdict("confirm", f"Return in {app or 'a console'} sends or runs what is typed")
             if not els:
                 return Verdict("confirm", "the focused element is unknown")
             if field and not search_or_address_field(els[0]) and COMPOSES.search(" ".join(element_names(els[0]))):
@@ -483,8 +493,8 @@ OPEN_KINDS = frozenset({"app", "folder", "url", "draft"})
 RECOVERY_HINTS = {
     "no_target_app": 'no app is receiving input yet. Write open "App name" for the app you need, or click '
     "inside one of its windows first; system-wide shortcuts such as Spotlight do not work here.",
-    "open_not_found": "no app or folder has that name on this computer. Use the exact app name, or do the job "
-    "in an app that is already open.",
+    "open_not_found": "no app or folder has that name on this computer. Use the exact app name (a web page needs "
+    "its whole address: https://...), or do the job in an app that is already open.",
     "open_ambiguous": "more than one app has that name. Use the full name as the Start menu shows it, or click it.",
     "open_blocked": "Freefall does not open consoles, script hosts or the registry editor. Do the task in another app, "
     "or tell the user with say that this needs one.",

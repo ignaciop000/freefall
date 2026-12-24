@@ -131,3 +131,22 @@ def test_rules_that_deny_still_deny():
 
 def test_without_it_every_return_still_asks():
     assert outcome("press return", [field("Editor de texto", "document")], only=False) == "asks"
+
+
+def test_typing_in_a_console_asks():
+    # The task said "open clarin.com" and the words went to the terminal in front.
+    line = 'type "clarin.com"'
+    assert outcome(line, [field("Terminal", "document")], app="windowsterminal") == "asks"
+    assert outcome(line, [field("Terminal input")], app="code") == "asks"
+    assert outcome(line, [field("Address and search bar")], app="chrome") == "allow"
+
+
+def test_only_the_whole_screen_windows_client_is_told_to_open_pages():
+    from freefall.brain.prompt import system_prompt
+
+    told = system_prompt(platform="windows", app_client=True, opens=True)
+    assert 'open "https://example.com"' in told and "often a terminal" in told and "press ctrl+n first" in told
+    assert "Press win to open Start" not in told
+    assert "Press win to open Start" in system_prompt(platform="windows", app_client=True)
+    assert system_prompt(platform="linux", opens=True) == system_prompt(platform="linux")
+    assert system_prompt(platform="windows", opens=True, guide=True) == system_prompt(platform="windows", guide=True)

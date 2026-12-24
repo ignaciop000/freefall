@@ -19,16 +19,17 @@ use windows::Win32::System::Com::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_MOUSE, SendInput};
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::Shell::{
-    BHID_EnumItems, FOLDERID_AppsFolder, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music,
-    FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_Videos, IEnumShellItems, IShellItem, IShellItem2, KF_FLAG_DEFAULT,
-    SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHCreateItemFromParsingName, SHELLEXECUTEINFOW, SHGetKnownFolderItem,
-    SHGetKnownFolderPath, SIGDN, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING, ShellExecuteExW,
+    ASSOCF_IS_PROTOCOL, ASSOCSTR_EXECUTABLE, AssocQueryStringW, BHID_EnumItems, FOLDERID_AppsFolder, FOLDERID_Desktop,
+    FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_Videos,
+    IEnumShellItems, IShellItem, IShellItem2, KF_FLAG_DEFAULT, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC,
+    SHCreateItemFromParsingName, SHELLEXECUTEINFOW, SHGetKnownFolderItem, SHGetKnownFolderPath, SIGDN,
+    SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING, ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowTextW, IsIconic, SW_RESTORE, SW_SHOWNORMAL,
     SetForegroundWindow, ShowWindowAsync, WS_EX_NOACTIVATE,
 };
-use windows::core::{HSTRING, Interface, PCWSTR, PWSTR};
+use windows::core::{HSTRING, Interface, PCWSTR, PWSTR, w};
 
 use super::probe;
 use crate::keys::EXTRA_INFO;
@@ -159,6 +160,33 @@ fn open_target(target: &OpenTarget) -> Result<(), String> {
                 let settled = now.is_new(&before) || now.title != before.title || waited > Duration::from_secs(2);
                 now.class == EXPLORER_WINDOW && open::shows_folder(&now.title, &shown, path) && settled
             })
+        }
+        OpenTarget::Link { url } => {
+            let browser = browser().filter(|b| !open::blocked(b)).ok_or("open_failed")?;
+            let runs = |owner: TargetBinding, _: HWND| {
+                probe::image_path(owner.pid).is_some_and(|p| p.eq_ignore_ascii_case(&browser))
+            };
+            shell_open(url)?;
+            let mut asked = false;
+            wait_for(|waited| {
+                let now = Front::now();
+                if runs_in_front(&now, &runs) {
+                    // A new window or tab; or, after a moment, the same page again.
+                    let turned = now.is_new(&before) || now.title != before.title;
+                    return turned || waited > Duration::from_secs(2);
+                }
+                // It opened behind the window the user works in: ask once.
+                if !asked && waited > Duration::from_secs(1) {
+                    asked = bring_forward(&runs).is_some();
+                }
+                false
+            })?;
+            std::thread::sleep(LOADS);
+            if runs_in_front(&Front::now(), &runs) {
+                Ok(())
+            } else {
+                Err("open_timeout".into())
+            }
         }
         OpenTarget::App { id, exe } => {
             let exe = exe.as_ref().map(|e| e.to_lowercase());
@@ -349,8 +377,31 @@ fn may_come_forward() {
     unsafe { SendInput(&[nothing], size_of::<INPUT>() as i32) };
 }
 
+/// The program that opens https links for this user.
+fn browser() -> Option<String> {
+    let mut path = [0u16; 1024];
+    let mut n = path.len() as u32;
+    // SAFETY: constant strings and a valid out buffer of the length given.
+    let found = unsafe {
+        AssocQueryStringW(
+            ASSOCF_IS_PROTOCOL,
+            ASSOCSTR_EXECUTABLE,
+            w!("https"),
+            w!("open"),
+            Some(PWSTR(path.as_mut_ptr())),
+            &mut n,
+        )
+    };
+    found.ok().ok()?;
+    Some(String::from_utf16_lossy(path.split(|c| *c == 0).next()?)).filter(|p| !p.is_empty())
+}
+
 fn start(id: &str) -> Result<(), String> {
-    let file = HSTRING::from(format!("shell:AppsFolder\\{id}"));
+    shell_open(&format!("shell:AppsFolder\\{id}"))
+}
+
+fn shell_open(what: &str) -> Result<(), String> {
+    let file = HSTRING::from(what);
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
@@ -383,6 +434,7 @@ mod tests {
     fn looks_names_up_on_this_machine() {
         assert!(on_shell_thread(|| !Windows.entries().is_empty()).unwrap());
         assert!(matches!(WinLauncher.resolve("~"), Ok(OpenTarget::Folder { .. })));
+        assert!(browser().is_some_and(|b| b.to_lowercase().ends_with(".exe")));
         assert_eq!(WinLauncher.resolve("no such app 4242"), Err(NOT_FOUND.into()));
         let file = format!("{}\\explorer.exe", std::env::var("SystemRoot").unwrap());
         assert_eq!(

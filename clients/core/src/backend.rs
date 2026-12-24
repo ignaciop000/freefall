@@ -116,6 +116,10 @@ pub enum OpenTarget {
     Folder {
         path: String,
     },
+    /// A web page, in the user's browser.
+    Link {
+        url: String,
+    },
 }
 
 pub trait Launcher {

@@ -108,7 +108,8 @@ It goes by the names apps give their buttons: a click on a button with no name
 asks only when the task itself is about something sensitive. No answer in 60
 seconds is a no. Esc twice stops it, except while a window running as
 administrator has focus; so does moving the mouse while it acts. It can open
-apps from the Start menu, and folders (`open`), but no consoles. For a plan
+apps from the Start menu, folders, and web pages in your browser (`open`), but no
+consoles, and typing in one always asks. For a plan
 without clicks, or for one app only, use `freefall-windows` in a terminal.
 
 The round button at its corner hides it; a running task goes on. The bar comes
