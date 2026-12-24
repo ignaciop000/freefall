@@ -1283,12 +1283,20 @@ class Session:
             seconds = seconds if seconds != type(self.cfg).max_seconds else BAR_MAX_SECONDS
         return turns, seconds
 
+    def waited_for_user(self, seconds):
+        """The time a question was open does not count for the task's limit."""
+        limit = getattr(self, "task_limit", None)
+        if limit is not None and not limit.expired() and limit.when() is not None:
+            limit.reschedule(limit.when() + seconds)
+        if self.planning is not None:
+            self.planning.cfg.max_seconds += seconds
+
     async def plan(self, b, t, routine=None):
         candidate = None
         try:
             await self.publish_tasks()
             await self.label("Thinking")
-            async with asyncio.timeout(self.limits()[1]):
+            async with asyncio.timeout(self.limits()[1]) as self.task_limit:
                 await self.fresh(allow_held=True)
                 self.planning = b
                 try:

@@ -1,0 +1,321 @@
+"""What the planner types in a console: which commands only read.
+
+The Windows bar asks before what can lose something, not before every line in a
+terminal. `why_ask` says why a command line asks, or "" when every part of it is
+on a list of commands that only show things. The list decides, never the
+absence of a dangerous word: a command it does not know asks, and so does any
+shell syntax the small reader below does not follow (substitution, redirection
+to a file, braces, history expansion). The shell is not known (sh, PowerShell
+and cmd quote differently), so what they read differently asks too."""
+
+from __future__ import annotations
+
+import re
+
+CHANGES = "it is not known to only read"
+SECRETS = "it may show a password or a key"
+UNKNOWN = "Freefall did not type all of that line"
+
+_BROWSERS = frozenset("chrome msedge firefox brave opera vivaldi chromium".split())
+
+# Files that hold keys and passwords: what they show also goes to the planner.
+_SECRET = re.compile(
+    r"/etc/g?shadow|\bid_(rsa|dsa|ecdsa|ed25519)\b|\.(key|p12|pfx|kdbx)\b|/priv/|\.env\b|\.pgpass|\.netrc|\.htpasswd"
+    r"|\bauthorized_keys\b|\bcredentials?\b|passw(?!d\b)|\bsecrets?\b|\btokens?\b",
+    re.IGNORECASE,
+)
+_QUIET = re.compile(r"(?<!\S)(?:[12&]?>>?\s*/dev/null|2>&1)(?=\s|$|[;|)])")
+
+# Any arguments: nothing these take writes, runs or sends something.
+_ANY = frozenset(
+    "ls dir cat head tail grep egrep fgrep zgrep zcat wc stat du df free uptime whoami id groups uname pwd echo ps "
+    "pgrep netstat lsblk lscpu lsusb lspci lsmod lsof which whereis dig nslookup ping traceroute tracepath nproc "
+    "readlink realpath basename dirname cut tr column cmp md5sum sha256sum strings nl tac true false test cd sleep "
+    "jq last who findstr tasklist systeminfo ver pveversion apt-cache snmpget snmpwalk getent".split()
+)
+_CMDLETS = frozenset(
+    "get-content get-childitem get-item get-itemproperty get-process get-service get-date get-location get-help "
+    "get-command get-computerinfo get-netipaddress get-netipconfiguration get-nettcpconnection get-eventlog "
+    "get-winevent get-volume get-disk get-psdrive get-host get-filehash select-object select-string measure-object "
+    "sort-object group-object format-table format-list test-path test-connection test-netconnection "
+    "resolve-dnsname out-string".split()
+)
+_SHOWS = {
+    "systemctl": "status show cat is-active is-enabled is-failed list-units list-unit-files list-timers "
+    "list-sockets list-dependencies get-default",
+    "pct": "list status config df",
+    "qm": "list status config",
+    "pvesm": "status list",
+    "docker": "ps images logs inspect stats version info port top",
+    "apt": "list show policy search",
+    "git": "status",
+    "hostnamectl": "status",
+    "timedatectl": "status show",
+    "caddy": "validate version",
+}
+# Every argument must match, where some would change something.
+_ONLY = {
+    "date": r"\+.*|-[uR]|--utc|-I\w*",
+    "hostname": r"-[IifAds]+",
+    "ss": r"-[tulnpaexmo46sH]+|state|listening|established|(sport|dport)|=|:\d+",
+    "dmesg": r"-[THkuwxeL]+|--level=[\w,]+",
+    "dpkg": r"-[lLsS]|[\w.+*:/][\w.+*:/-]*",
+    "nginx": r"-[tTvV]",
+    "iptables": r"-[LSnv]+|--line-numbers",
+    "ufw": r"status|verbose|numbered",
+    "ipconfig": r"/all",
+    "sort": r"-[nruhVfbk0-9,.t:]+|[\w./*][\w./*-]*",
+    "uniq": r"-[cduiz]+",
+    "tree": r"-[adfLhDpug]+|\d+|[\w./][\w./-]*",
+    "file": r"-[bikLz]+|[\w./*][\w./*-]*",
+    "diff": r"-[urNqyBbwi]+|[\w./][\w./-]*",
+    "printf": r"(?!-).*",
+    "type": r"(?!-[^afptP]).*",
+}
+_JOURNAL = re.compile(
+    r"-[xeufnkbrqoptagNS0-9]+|--(no-pager|since|until|unit|lines|follow|output|reverse|priority|boot|all|grep|"
+    r"identifier|system|user|list-boots|disk-usage|quiet|utc|no-hostname)(=.*)?|(?!-).*"
+)
+_FIND_ACTS = re.compile(r"-(delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)\b")
+_SED = re.compile(r"(\d+|\$|/[^/]*/)?(,(\d+|\$|/[^/]*/))?p")
+_XARGS = frozenset("grep cat ls head tail wc stat md5sum sha256sum basename dirname".split())
+_PREFIX = re.compile(r"(SYSTEMD_PAGER|PAGER|GIT_PAGER)=(cat)?|(LC_ALL|LANG)=[\w.-]*")
+_QUOTES = "\u2018\u2019\u201a\u201b\u201c\u201d\u201e"  # PowerShell reads these as ' and "
+
+
+class _Unread(ValueError):
+    """Syntax this reader does not follow."""
+
+
+class _Word(str):
+    expands = False  # a $variable the shell puts something in
+
+
+def _commands(line: str, strict: bool) -> list[list[_Word]]:
+    """The simple commands of one line, each as its words."""
+    line = _QUIET.sub(" ", line)
+    if any(ord(c) < 32 or ord(c) == 127 or c in _QUOTES for c in line) or "`" in line or "$(" in line:
+        raise _Unread
+    if strict and "^" in line:
+        raise _Unread
+    commands: list[list[_Word]] = [[]]
+    word: str | None = None
+    expands = False
+    i = 0
+
+    def end() -> None:
+        nonlocal word, expands
+        if word is not None:
+            w = _Word(word)
+            w.expands = expands
+            commands[-1].append(w)
+        word, expands = None, False
+
+    while i < len(line):
+        c = line[i]
+        if c in "'\"" and i and line[i - 1] == "$":
+            raise _Unread  # $'..' has escapes of its own
+        if c == "'":
+            j = line.find("'", i + 1)
+            if j < 0:
+                raise _Unread
+            inside = line[i + 1 : j]
+            if strict and re.search(r"[&|<>;%]", inside):
+                raise _Unread  # cmd does not quote with '
+            word, i = (word or "") + inside, j + 1
+            continue
+        if c == '"':
+            word, i = word or "", i + 1
+            while i < len(line) and line[i] != '"':
+                if line[i] == "\\" and i + 1 < len(line):
+                    if line[i + 1] == '"':
+                        raise _Unread  # an escape in sh, the end of the string in PowerShell
+                    if line[i + 1] in "\\$":
+                        i += 1
+                elif line[i] == "$":
+                    expands = True
+                elif line[i] == "!":
+                    raise _Unread
+                word, i = word + line[i], i + 1
+            if i >= len(line):
+                raise _Unread
+            i += 1
+            continue
+        if c == " ":
+            end()
+        elif c in ";|&":
+            end()
+            if c == "&" and line[i : i + 2] != "&&":
+                raise _Unread
+            i += line[i : i + 2] in ("&&", "||")
+            commands.append([])
+        elif c in "<>(){}!" or c == "#" and word is None:
+            raise _Unread
+        elif c == "\\":
+            if i + 1 >= len(line) or line[i + 1] in " ;|&<>\"'$(){}!#\\":
+                raise _Unread
+            word, i = (word or "") + line[i + 1], i + 1
+        else:
+            if c == "$":
+                expands = True
+            word = (word or "") + c
+        i += 1
+    end()
+    return [words for words in commands if words]
+
+
+def _reads(words: list[_Word], depth: int) -> bool:
+    while words and _PREFIX.fullmatch(words[0]):
+        words = words[1:]
+    if not words:
+        return True
+    if words[0].expands or depth > 4:
+        return False
+    name, args = re.sub(r"^/(usr/)?s?bin/", "", words[0]), words[1:]
+    if name.lower() in _CMDLETS or name in _ANY:
+        return True
+    if name in ("sh", "bash", "dash"):
+        # One option group with c, then the script alone.
+        return (
+            len(args) == 2
+            and re.fullmatch(r"-l?c", args[0]) is not None
+            and not args[1].expands
+            and _line_reads(args[1], False, depth + 1)
+        )
+    if name == "sudo":
+        return bool(args) and not args[0].startswith("-") and _reads(args, depth + 1)
+    if name == "timeout":
+        return len(args) > 1 and re.fullmatch(r"\d+[smh]?", args[0]) is not None and _reads(args[1:], depth + 1)
+    if name == "xargs":
+        while args and re.fullmatch(r"-[0r]+|-n\d+", args[0]):
+            args = args[1:]
+        return bool(args) and args[0] in _XARGS
+    if name == "pct" and args[:1] == ["exec"]:
+        rest = args[2:]
+        rest = rest[1:] if rest[:1] == ["--"] else rest
+        return len(args) > 2 and args[1].isdigit() and bool(rest) and _reads(rest, depth + 1)
+    if name == "docker" and args[:1] == ["exec"]:
+        rest = args[1:]
+        while rest and re.fullmatch(r"-[it]+", rest[0]):
+            rest = rest[1:]
+        return len(rest) > 1 and not rest[0].startswith("-") and _reads(rest[1:], depth + 1)
+    if name == "docker" and args[:1] == ["compose"]:
+        return args[1:2] in (["ps"], ["logs"], ["config"]) and not any(re.match(r"-o|--o", a) for a in args)
+    if name == "ssh":
+        # The other side reads the joined words again.
+        return (
+            len(args) > 1
+            and not args[0].startswith("-")
+            and not any(a.expands for a in args)
+            and _line_reads(" ".join(args[1:]), False, depth + 1)
+        )
+    if name == "command":
+        return args[:1] == ["-v"]
+    if name == "journalctl":
+        return all(_JOURNAL.fullmatch(a) for a in args)
+    if name == "find":
+        return not any(_FIND_ACTS.match(a) or a.expands for a in args)
+    if name == "sed":
+        return (
+            len(args) >= 2
+            and args[0] == "-n"
+            and _SED.fullmatch(args[1]) is not None
+            and (not any(a.startswith("-") for a in args[2:]))
+        )
+    if name == "awk":
+        # A program first, and none of what runs or writes.
+        return (
+            bool(args)
+            and not args[0].startswith("-")
+            and not args[0].expands
+            and not re.search(r"system|getline|[|>@]", args[0])
+            and (not any(a.startswith("-") for a in args[1:]))
+        )
+    if name == "ip":
+        while args and re.fullmatch(r"-(4|6|c|o|s|d|j|br|brief|color)", args[0]):
+            args = args[1:]
+        return args[:1] != ["netns"] and (len(args) == 1 or args[1:2] in (["show"], ["list"], ["ls"], ["get"]))
+    if name == "service":
+        return len(args) == 2 and args[1] == "status"
+    if name in _SHOWS:
+        while args and args[0] in ("--no-pager", "--user", "--full", "-l"):
+            args = args[1:]
+        if name == "apt" and any(a.startswith(("-o", "-c", "--o", "--c")) for a in args):
+            return False
+        return bool(args) and args[0] in _SHOWS[name].split()
+    if name in _ONLY:
+        if name in ("dpkg", "ufw", "nginx") and not args or name == "dpkg" and not args[0].startswith("-"):
+            return False
+        return all(re.fullmatch(_ONLY[name], a) and not a.expands for a in args)
+    return False
+
+
+def _line_reads(line: str, strict: bool, depth: int = 0) -> bool:
+    return all(_reads(words, depth) for words in _commands(line, strict))
+
+
+def why_ask(text: str, app: str | None = None) -> str:
+    """Why running `text` asks first, or "" when all of it only reads."""
+    try:
+        if not all(_line_reads(line, app not in _BROWSERS) for line in text.split("\n")):
+            return CHANGES
+    except _Unread:
+        return CHANGES
+    return SECRETS if _SECRET.search(text) else ""
+
+
+# Single keys a pager takes: they show another part, or leave it.
+_PAGER = {"q", "space", "b", "f", "g"}
+_MOVES = {"pageup", "pagedown"}
+
+
+class ConsoleLine:
+    """What is on the command line, as far as this task put it there."""
+
+    def __init__(self) -> None:
+        self.text: str | None = ""  # since the last Return; None: unknown
+        self.ran = False  # a Return of this task left the prompt empty
+        self.approved: str | None = None
+
+    def ask_type(self, text: str, app: str | None) -> str:
+        return UNKNOWN if self.text is None else why_ask(self.text + text, app)
+
+    def ask_return(self, app: str | None) -> str:
+        if self.text is None or not self.text and not self.ran:
+            return UNKNOWN
+        return "" if self.text == self.approved else why_ask(self.text, app)
+
+    def ask_key(self, keys: set[str]) -> str:
+        """One letter can answer a program's question ("[y/N]") by itself."""
+        (key,) = keys if len(keys) == 1 else ("",)
+        return "it answers a program in a console" if len(key) == 1 and key not in _PAGER else ""
+
+    def typed(self, text: str, confirmed: bool) -> str:
+        """Text that went in. Returns the lines it ran (a line break in it)."""
+        if self.text is None:
+            self.approved = None
+            return text if "\n" in text else ""
+        whole = self.text + text
+        ran, _, self.text = whole.rpartition("\n")
+        self.ran = self.ran or bool(ran)
+        self.approved = self.text if confirmed else None
+        return ran
+
+    def returned(self) -> str:
+        ran, self.text, self.ran, self.approved = self.text or "", "", True, None
+        return ran
+
+    def key(self, keys: set[str]) -> None:
+        if keys == {"control", "c"}:
+            self.text, self.ran, self.approved = "", True, None
+        elif keys & _MOVES or len(keys) == 1 and keys <= _PAGER and not self.text and self.text is not None:
+            pass
+        else:
+            self.text, self.approved = None, None  # history, completion, a paste, an edit
+
+    def elsewhere(self, pastes: bool = False) -> None:
+        """A click or an `open`: maybe another console is in front now."""
+        self.ran = False
+        if self.text or pastes:
+            self.text = None
+        self.approved = None

@@ -117,7 +117,7 @@ def test_sensitive_steps_ask(line, els):
 
 
 def test_return_asks_in_chat_mail_and_consoles():
-    for app in ("whatsapp", "outlook", "windowsterminal"):
+    for app in ("whatsapp", "outlook", "windowsterminal"):  # there, a line nobody typed
         assert outcome("press return", [field("Texto", "document")], app=app) == "asks", app
 
 
@@ -134,7 +134,7 @@ def test_without_it_every_return_still_asks():
     assert outcome("press return", [field("Editor de texto", "document")], only=False) == "asks"
 
 
-def test_typing_in_a_console_asks():
+def test_words_meant_for_another_window_ask_in_a_console():
     # The task said "open clarin.com" and the words went to the terminal in front.
     line = 'type "clarin.com"'
     assert outcome(line, [field("Terminal", "document")], app="windowsterminal") == "asks"

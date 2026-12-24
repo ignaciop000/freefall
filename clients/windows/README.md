@@ -103,15 +103,18 @@ It works on the whole screen, in Drive mode on the main display: Freefall uses
 your mouse and keyboard in any window, and can read anything on that display. It
 asks once for the mouse and keyboard, then only before sensitive steps: pay, buy,
 send, publish, delete, sign in or type a password, close a window, Return in a
-chat, mail or console, or Return where the app does not say what has the focus.
+chat or mail, or Return where the app does not say what has the focus.
 It goes by the names apps give their buttons: a click on a button with no name
-asks only when the task itself is about something sensitive. No answer in 60
+asks only when the task itself is about something sensitive. No answer in 10
 seconds is a no. After a yes the step waits until your mouse is still, 5
 seconds at most; later a move of 40 pixels or more, a click, the wheel or a key
 stops the task, and its record says which. Esc twice stops it, except while a window running as
 administrator has focus; so does moving the mouse while it acts. It can open
 apps from the Start menu, folders, and web pages in your browser (`open`), but no
-consoles, and typing in one always asks. Text goes into Notepad and other edit
+consoles. In a console that is open, commands known to only read run at once
+(`ls`, `grep`, `systemctl status`, also inside `pct exec`, `docker exec` or `sh -c`);
+any other asks, once for the text and its Return, and so does reading a file
+named like one with passwords or keys. Text goes into Notepad and other edit
 controls whole, not letter by letter. It does not write in a document that already
 has text, nor save, without asking. For a plan
 without clicks, or for one app only, use `freefall-windows` in a terminal.
@@ -124,7 +127,8 @@ Each task leaves a record in `~/.freefall/bar-tasks/`, one file named by its dat
 and time (its icon by the clock, "Task records", opens the folder): the request,
 every line the planner sent and how it went, the questions and your answers, what
 Freefall said, and the titles of the windows that came to the front. Text it
-typed is kept as its length only. A folder of the same name has the screenshots
+typed is kept as its length only, except commands it ran in a console: those are
+in `console.txt`, without the passwords it recognises. A folder of the same name has the screenshots
 and zooms the planner was sent, as they were sent, so whatever was on the screen
 is in them, and what it was told about windows and tabs. It all stays on this computer: the newest 200 records, and the
 screenshots of the newest 30.

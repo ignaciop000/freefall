@@ -7,9 +7,12 @@ from __future__ import annotations
 
 import itertools
 import os
+import re
+import time
 from pathlib import Path
 from typing import Sequence
 
+from ..redact import redact
 from ..types import Frame
 
 ENV = "FREEFALL_KEEP_IMAGES"
@@ -23,6 +26,36 @@ def keep_told(text: str) -> None:
     Only text the caller knows has nothing the task typed in it."""
     if os.environ.get(ENV):
         _told.append(text)
+
+
+# Commands a console line in the record is kept whole for. Anything else (a
+# password typed at a prompt) is kept as its length.
+_KNOWN = re.compile(
+    r"\s*(sudo |pct |qm |docker |systemctl |service |journalctl |cat |ls\b|cd |grep |find |sed |awk |head |tail |echo |tee |"
+    r"cp |mv |rm |mkdir |chmod |chown |ln |touch |apt |apt-get |dpkg |ip |ss |ps\b|kill |sh |bash |ssh |git |nano |vi |"
+    r"caddy |nginx |ufw |iptables |reboot\b|shutdown\b|clear\b|printf |export |curl |wget |npm |pip |python\S* |[A-Z][a-z]+-[A-Z]\w+)"
+)
+_ASSIGNS = re.compile(
+    r"(?i)(\w*(?:passw\w*|pwd|secret|token|api_?key)\w*['\"]?\s*[=: ]\s*)('[^']*'|\"[^\"]*\"|[^\s'\"]+)"
+)
+
+
+def keep_console(ran: str) -> None:
+    """A command the task ran in a console, for `console.txt`, at once: the
+    task may end with it. Passwords it names are cut out as far as they show."""
+    folder = os.environ.get(ENV)
+    if not folder:
+        return
+    lines = []
+    for line in ran.split("\n"):
+        kept = _ASSIGNS.sub(r"\1[redacted]", redact(line)) if _KNOWN.match(line) else f"[{len(line)} chars]"
+        lines.append(f"{time.strftime('%H:%M:%S')} {kept}\n")
+    try:
+        Path(folder).mkdir(mode=0o700, parents=True, exist_ok=True)
+        with Path(folder, "console.txt").open("a", encoding="utf-8") as f:
+            f.writelines(lines)
+    except OSError:
+        pass  # as in keep
 
 
 def keep(images: Sequence[Frame]) -> None:

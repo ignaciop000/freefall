@@ -1,5 +1,6 @@
 """Per-run bridge from the streaming planner to an acknowledging client."""
 
+import asyncio
 import base64
 import math
 import os
@@ -13,6 +14,7 @@ from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.events import sync_held
 from ..act.executor import Executor, ExecResult
+from ..brain import sent_images
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
 from ..clock import ActionTiming
 from ..commands import (
@@ -45,6 +47,7 @@ from ..safety.gate import (
     search_or_address_field,
 )
 from ..tasks.routines import Recording
+from .console import ConsoleLine
 
 
 def target(cmd, frame):
@@ -167,6 +170,8 @@ LOSES = re.compile(
 )
 REPLACES = re.compile(r"reemplaz|\breplace", re.IGNORECASE)  # asked in a dialog; a menu item only opens one
 CLICKS = frozenset({"click", "double", "drag"})
+# How long a question of the bar's waits for an answer; none is a no.
+BAR_ASKS_S = 10
 
 
 class WireGate(SafetyGate):
@@ -196,6 +201,9 @@ class WireGate(SafetyGate):
         self.context = ""
         self.filled_document = False  # the client refused to type in one
         self.all_selected = False
+        self.console = ConsoleLine()
+        self.in_console = False  # the line being checked lands in one
+        self.console_app: str | None = None
 
     async def assess(self, cmd, frame=None, context="", *args, **kwargs):
         if self.only_sensitive and (request := getattr(self.s, "answers", None)):
@@ -211,6 +219,7 @@ class WireGate(SafetyGate):
         could not tell a Pay button from a folder. Not knowing is a reason to
         ask only for Return, and for a click in a task that is itself about
         something sensitive."""
+        self.in_console = False
         if v.action == "deny" or (v.force and TAB_UNREAD not in v.reason):
             return v
         rule = self.rule_check(cmd)
@@ -252,10 +261,18 @@ class WireGate(SafetyGate):
         terminal = app in CONSOLES or any(
             re.search(r"\bterminal\b", n, re.IGNORECASE) for n in element_names(els[0] if els else {})
         )
-        if text and terminal:
-            return Verdict("confirm", "it types in a console")
+        if terminal and cmd.verb not in CLICKS:
+            # What a command does decides, once for the text and its Return.
+            self.in_console, self.console_app = True, app
+            if text:
+                why = self.console.ask_type(a["text"], app)
+            elif returns:
+                why = self.console.ask_return(app)
+            else:
+                why = self.console.ask_key(keys)
+            return Verdict("confirm", f"in a console: {why}") if why else Verdict("allow", "it only reads")
         if returns:
-            if terminal or app in RETURN_ACTS_IN:
+            if app in RETURN_ACTS_IN:
                 return Verdict("confirm", f"Return in {app or 'a console'} sends or runs what is typed")
             if not els:
                 return Verdict("confirm", "the focused element is unknown")
@@ -306,15 +323,19 @@ class WireGate(SafetyGate):
         # asks even with confirmations off.
         if (verdict.force or self.only_sensitive) and verdict.reason.removeprefix("target is ") != target:
             what += f" ({verdict.reason})"
+        wait = BAR_ASKS_S if self.only_sensitive else 60
+        began = asyncio.get_running_loop().time()
         approved = await s.request(
             key,
             "confirm.request",
-            60,
+            wait,
             confirm_id=key,
             cmd_id=s.cmd_id,
             summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
-            countdown_s=60,
+            countdown_s=wait,
         )
+        if self.only_sensitive:
+            s.waited_for_user(asyncio.get_running_loop().time() - began)
         await s.label("Working")
         return approved is True
 
@@ -330,7 +351,26 @@ class WireGate(SafetyGate):
             risk=v.risk,
             reason=v.reason,
         )
-        return await super().finalize(cmd, v)
+        v = await super().finalize(cmd, v)
+        if self.only_sensitive and v.action != "deny":
+            self.follow_console(cmd, v.confirmed)
+        return v
+
+    def follow_console(self, cmd, confirmed):
+        """Keep what this task has on the command line, after a line that runs."""
+        if cmd.verb in CLICKS or cmd.verb == "open":
+            self.console.elsewhere(pastes=cmd.args.get("button", "left") != "left")
+        if not self.in_console:
+            return
+        ran = ""
+        if cmd.verb in TEXT_VERBS:
+            ran = self.console.typed(cmd.args["text"], confirmed)
+        elif presses_return(cmd):
+            ran = self.console.returned()
+        elif cmd.verb in ("press", "hold"):
+            self.console.key(self.keys_down(cmd))
+        if ran:
+            sent_images.keep_console(ran)
 
 
 class DryRunOnly(ValueError):
