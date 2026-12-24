@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from io import BytesIO
+from typing import Sequence
 
 from PIL import Image
 
@@ -52,9 +53,11 @@ class Circles:
         self._steps: list[str] = []
         self._last: list[str] = []
 
-    def turn(self, frame: Frame | None, steps: list[str]) -> str | None:
+    def turn(self, frame: Frame | None, steps: list[str], tabs: Sequence[tuple[int, int]] = ()) -> str | None:
         """Count one turn: the screen it was planned on, the steps it took.
-        What to tell the model now, if anything: WARNING, later LAST_WORD."""
+        What to tell the model now, if anything: WARNING, later LAST_WORD.
+        `tabs`: where the browser's tabs are. Going on to one more tab from a
+        screen that was seen before is no new step."""
         # `click 5 5 left` is `click 5 5`.
         steps = [re.sub(r"^(click .*\d) left$", r"\1", s.strip()) for s in steps]
         steps = [s for s in steps if not s.startswith(("wait", "sleep"))]
@@ -62,7 +65,8 @@ class Circles:
             return None  # only looked or waited
         grey = Image.open(BytesIO(frame.jpeg)).convert("L").resize((SIDE, SIDE), Image.Resampling.BOX).tobytes()
         seen = any(sum(abs(a - b) >= CELL_DIFF for a, b in zip(grey, old)) <= SAME_CELLS for old in self._screens)
-        taken = all(any(_same_step(s, old) for old in self._steps) for s in steps)
+        on_tabs = [f"click {x} {y}" for x, y in tabs]
+        taken = all(any(_same_step(s, old) for old in [*self._steps, *on_tabs]) for s in steps)
         again = steps == self._last  # a + button, a slow page: the repeated-step guard's
         self._last = steps
         self._screens = [*self._screens, grey][-KEEP:]

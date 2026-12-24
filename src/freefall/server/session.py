@@ -3,6 +3,7 @@
 import asyncio
 import json
 import math
+import re
 import struct
 import sys
 import time
@@ -1643,7 +1644,8 @@ class Session:
             if not isinstance(e, dict) or e.get("role") != "tab" or not isinstance(e.get("title"), str):
                 continue
             box = [e.get(k) for k in "xywh"]
-            title = " ".join(e["title"].split())[:100]
+            # Chrome adds "- Memory usage - 17.2 MB" to the name, in its own language.
+            title = re.sub(r" - [^-]+ - [\d.,]+ [KMG]B$", "", " ".join(e["title"].split()))[:100]
             if title and all(isinstance(v, int) and not isinstance(v, bool) for v in box):
                 x, y, w, h = box
                 # Left of the middle: a narrow tab in front has its x there.

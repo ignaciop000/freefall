@@ -52,6 +52,16 @@ def test_two_clicks_on_one_tab_are_the_same_step():
     assert WARNING in told
 
 
+def test_visiting_every_copy_of_a_page_is_going_in_circles():
+    # Replica, 2026-12-24: it had its answer, then went from tab to tab.
+    tabs = [(100 * i, 25) for i in range(1, 12)]
+    c = Circles()
+    told = [c.turn(picture(0, (x, 20)), [f"click {x} {y}"], tabs) for x, y in tabs]
+    assert WARNING in told[:6]
+    c = Circles()
+    assert not any([c.turn(picture(i), [f"click {x} {y}"], tabs) for i, (x, y) in enumerate(tabs)])  # new pages
+
+
 def test_the_planner_is_told_which_window_a_click_led_to(monkeypatch):
     as_brain_host(monkeypatch, "macos")
     brain, _ = guide_brain([])
@@ -72,8 +82,9 @@ def test_the_planner_gets_the_tabs_and_where_to_click(monkeypatch):
     as_brain_host(monkeypatch, "macos")
     s = session([])
     found = [
-        dict(role="tab", title="Scanopy", x=847, y=0, w=112, h=50),
+        dict(role="tab", title="Scanopy - Memory usage - 17.2 MB", x=847, y=0, w=112, h=50),
         dict(role="tab", title="Server Configuration | Scanopy Docs", x=960, y=0, w=112, h=50, value="selected"),
+        dict(role="tab", title="Server Configuration | Scanopy Docs", x=1073, y=0, w=112, h=50),
         dict(role="button", title="Close", x=1, y=1, w=1, h=1),
         dict(role="tab", title="broken", x="1", y=0, w=1, h=1),
     ]
@@ -87,6 +98,7 @@ def test_the_planner_gets_the_tabs_and_where_to_click(monkeypatch):
     assert [(t, x, y, on) for t, x, y, on in tabs] == [
         ("Scanopy", 891, 25, False),
         ("Server Configuration | Scanopy Docs", 1004, 25, True),
+        ("Server Configuration | Scanopy Docs", 1117, 25, False),
     ]
     assert s.brain(planning=True).browser_tabs is not None
     s.only_sensitive = False
@@ -96,7 +108,13 @@ def test_the_planner_gets_the_tabs_and_where_to_click(monkeypatch):
     brain._front_title = "x"
     brain._say_front(Frame(b"", 1920, 1080, 0.1, meta={"front_title": "Docs"}), tabs)
     told = brain.feedback[-1]
-    assert "891 25 'Scanopy'" in told and "(shown now)" in told and "hunter2" not in told
+    assert (
+        "891 25 'Scanopy'" in told
+        and "(shown now)" in told
+        and "open 2 times" in told
+        and "1117" not in told
+        and "hunter2" not in told
+    )
 
 
 @pytest.mark.parametrize(
