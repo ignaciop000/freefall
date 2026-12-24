@@ -1662,3 +1662,14 @@ fn a_document_with_text_in_it_is_not_written_in_without_a_yes() {
     assert_eq!(sent("f7", "type \"y\"", true), "sent", "the user said yes");
     assert_eq!(sent("f8", "type \"z\"", false), "sent");
 }
+
+#[test]
+fn a_slow_plan_on_a_moving_page_still_finds_its_frame() {
+    let (mut c, mut brain, _) = drive_session();
+    for _ in 0..100 {
+        assert!(c.capture_once().unwrap());
+    }
+    while !brain.idle() {}
+    let r = command(&mut brain, &mut c, json!([cmd("m1", "scroll 100 100 0 300")]));
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+}

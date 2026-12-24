@@ -137,7 +137,10 @@ fn leaves_field_then_types(line: &Line) -> bool {
     }
 }
 
-const KEEP_FRAMES: usize = 16;
+/// Frames a command may still name: where each was, not its picture. A plan can
+/// take 25 s, and a page that moves by itself sends a frame at every change: with
+/// 16 a scroll planned on such a page was refused and the task stopped.
+const KEEP_FRAMES: usize = 512;
 /// The document in front has text the user did not say to add to. Nothing was typed.
 const FILLED_DOCUMENT: &str = "filled_document";
 /// How long Drive waits after an answer in the window before it acts.
