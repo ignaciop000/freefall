@@ -156,6 +156,27 @@ def test_a_task_in_circles_is_told_then_ends_with_its_last_word(monkeypatch):
     assert any("round in circles: in most" in h for h in heard)
 
 
+@pytest.mark.parametrize("word", ["Falta reiniciar.", ""])
+def test_the_last_turn_is_for_saying_what_is_left(monkeypatch, word):
+    # Real case, 2026-12-24 13:29: 40 turns, the cause on the screen, and not a word about it.
+    as_brain_host(monkeypatch, "macos")
+    brain, _ = guide_brain(["wait 1\n"] * 4)
+    brain.cfg.guide, brain.cfg.circles, brain.cfg.max_turns = False, True, 4
+    brain.cfg.app_response_timeout_s = 0.01
+    heard = []
+
+    async def seen(n):
+        heard.append(" ".join(brain.feedback))
+        if "out of turns" in heard[-1] and word:
+            brain.said.append(word)
+        return 1, False
+
+    brain._turn = seen
+    result = asyncio.run(brain.run("corregí los avisos"))
+    assert ["out of turns" in h for h in heard] == [False, False, False, True]
+    assert (result.status, result.summary or "") == (("asked", word) if word else ("max_turns", ""))
+
+
 def away_brain(monkeypatch, replies, titles):
     as_brain_host(monkeypatch, "macos")
     brain, _ = guide_brain(replies)

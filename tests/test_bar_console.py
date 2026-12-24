@@ -13,7 +13,7 @@ from freefall.config import Config
 from freefall.decide.local import LocalDecider
 from freefall.safety.gate import TypedLine
 from freefall.safety.killswitch import KillSwitch
-from freefall.server.console import SECRETS, UNKNOWN, ConsoleLine, recent_changes, why_ask
+from freefall.server.console import SECRETS, UNKNOWN, ConsoleLine, about, own_changes, recent_changes, why_ask
 from freefall.server.dispatch import BAR_WAITS_S, NOBODY, WireGate
 from freefall.server.session import Session
 from brain_host import as_brain_host
@@ -53,6 +53,9 @@ IN = "pct exec 124 -- sh -lc "
         "grep -n 'APP_LOG_LEVEL\\|APP_BIND_ADDRESS' /opt/x/.env",
         "curl -s http://192.168.68.112:60072/api/health",
         "curl -sI -m 5 localhost:8080",
+        "scanopy-daemon --help 2>&1; printf '%s\\n' '--- refs ---'",
+        "find /etc/scanopy -type f -exec ls -l {} \\; 2>/dev/null",
+        "find /etc -name '*.conf' -exec grep -H APP_LOG_LEVEL {} +",
         "grep -n '^SCANOPY_CLIENT_IP_SOURCE' /opt/scanopy/.env || true",
         "grep -nE '^(APP_LOG_LEVEL|APP_BIND_ADDRESS)=' /opt/x/.env",
         "tr '\\0' '\\n' < /proc/$(pgrep -xo scanopy-server)/environ | grep '^SCANOPY_CLIENT_IP_SOURCE=' || true",
@@ -86,6 +89,14 @@ def test_reading_does_not_ask(line):
         'echo "$(rm x)"',
         "cat <(rm x)",
         "find / -delete",
+        "find / -exec rm {} \\;",
+        "find / -exec ls {} \\; -delete",
+        "find / -exec sh -c 'rm $1' sh {} \\;",
+        "find / -exec ls {} \\; ; rm x",
+        "ssh h find / -exec ls {} \\;",
+        "./x --help",
+        "ls {a,b}",
+        "printf -v x y",
         "find / \\( -name x \\) -delete",
         "ls \\(; rm x",
         "find / {-delete,}",
@@ -311,7 +322,7 @@ def test_removing_a_named_file_asks_and_the_rest_stays_refused(monkeypatch):
 
 def test_the_first_change_is_checked_once(monkeypatch):
     # Something that may only read asks, and leaves the check for the real change.
-    assert run(monkeypatch, 'type "foo --version"', checked=False)[0] == ["allow"]
+    assert run(monkeypatch, 'type "foo --check"', checked=False)[0] == ["allow"]
     line = 'type "echo A=1 >> /etc/x"'
     actions, asked = run(monkeypatch, 'type "ls"', "press return", line, line, "press return", checked=False)
     assert actions == ["allow", "allow", "deny", "allow", "allow"] and len(asked) == 1
@@ -330,6 +341,7 @@ async def bar_task(monkeypatch, script, answers=(), titles=()):
     planner.stream = seen
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
     monkeypatch.setattr("freefall.brain.loop.ARRIVE_QUIET_S", 0.01)
+    monkeypatch.setattr("freefall.brain.loop.CONSOLE_MAX_S", 0.05)
     as_brain_host(monkeypatch, "windows")
     init = WireGate.__init__
 
@@ -370,11 +382,13 @@ async def bar_task(monkeypatch, script, answers=(), titles=()):
 
 def test_a_line_held_back_or_refused_does_not_end_the_task(monkeypatch):
     change = 'type "echo A=1 >> /etc/x"\npress return\n'
-    script = [change, 'type "rm -rf /tmp/x"\npress return\n', change, 'done "Listo."\n']
+    finish = 'done "Listo."\n'
+    script = [change, 'type "rm -rf /tmp/x"\npress return\n', change, finish, finish]
     ran, asked, told, state = asyncio.run(bar_task(monkeypatch, script))
     assert ran == ['type "echo A=1 >> /etc/x"', "press return"], "nothing after a line that did not run"
     assert len(asked) == 1 and state == "done"
     assert "check it once" in told[1] and "never runs text like that" in told[2]
+    assert "Check this once first" in told[4] and len(told) == 5
 
 
 def test_a_no_goes_on_without_the_step(monkeypatch):
@@ -456,6 +470,41 @@ def test_a_task_is_told_what_earlier_ones_changed(tmp_path, monkeypatch):
     monkeypatch.setattr("freefall.server.session.recent_changes", lambda: told)
     b = s.brain(planning=True)
     assert told in b.hints and told in b.private_hints
+
+
+def test_what_is_still_in_place(tmp_path, monkeypatch):
+    # Real case, 2026-12-24 13:10: it undid one of two changes and said it was fixed.
+    def record(name, *lines):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "console.txt").write_text("\n".join(lines) + "\n", "utf-8")
+        (tmp_path / f"{name}.jsonl").write_text(json.dumps({"ev": "task", "text": "corregilo"}), "utf-8")
+
+    unit = "/etc/systemd/system/x.service.d/override.conf"
+    add = "printf '\\nAPP_IP_SOURCE=Rightmost\\n' >> /opt/scanopy/.env && systemctl restart x"
+    record("2026-12-24_11-16-02", f"11:17:01 {add}", f"11:17:41 printf '[Service]\\n' > {unit} && systemctl restart x")
+    record("2026-12-24_13-10-23", f"13:12:12 rm {unit} && systemctl daemon-reload")
+    monkeypatch.setenv(sent_images.ENV, str(tmp_path / "2026-12-24_13-10-23"))
+    now = time.mktime((2026, 12, 24, 13, 13, 0, 0, 0, -1))
+    rows = own_changes(now, this_task=True)
+    assert [state for _, state, _ in rows] == ["STILL IN PLACE", "undone", ""]
+    assert rows[0][2] == {("/opt/scanopy/.env", "APP_IP_SOURCE")}
+    assert about(rows[0][2], "Scanopy - Google Chrome") and not about(rows[0][2], "abrí el Bloc de notas")
+    record("2026-12-24_13-40-00", "13:41:00 sed -i '/^APP_IP_SOURCE=/d' /opt/scanopy/.env")
+    monkeypatch.setenv(sent_images.ENV, str(tmp_path / "2026-12-24_13-50-00"))
+    assert [state for _, state, _ in own_changes(now)] == ["undone", "undone", "", ""]
+    assert "- [undone] 2026-12-24 11:17:01" in recent_changes(now)
+
+
+def test_it_does_not_finish_with_its_own_change_in_place(monkeypatch):
+    rows = [("echo A >> /opt/scanopy/.env", "STILL IN PLACE", {("/opt/scanopy/.env", "A")})]
+    monkeypatch.setattr("freefall.server.dispatch.own_changes", lambda **k: rows)
+    finish = 'say "Listo."\ndone "Listo."\n'
+    look = 'type "systemctl status scanopy"\npress return\n'
+    _, _, told, state = asyncio.run(bar_task(monkeypatch, [look, finish, finish]))
+    assert "still in place:\n  echo A" in told[2] and state == "done" and len(told) == 3
+    # Nothing to do with it: no extra turn.
+    _, _, told, _ = asyncio.run(bar_task(monkeypatch, ['type "uptime"\npress return\n', finish]))
+    assert len(told) == 2
 
 
 def test_a_command_it_asked_for_is_in_the_record(tmp_path, monkeypatch):

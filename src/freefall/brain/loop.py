@@ -241,6 +241,10 @@ def sends_keys(cmd: Command) -> bool:
 
 # After the window in front changed: no new frame for this long, or this long in all.
 ARRIVE_QUIET_S, ARRIVE_MAX_S = 0.7, 2.0
+# After Return in a console: until its output has come, this long at most.
+CONSOLE_MAX_S = 4.0
+# So near its time limit a task of the bar gets its last turn.
+LAST_TURN_S = 45.0
 
 
 @dataclass
@@ -762,6 +766,7 @@ class Brain:
         self._acted: list[str] = []  # what the turn before this one did
         self._front_title: str | None = None  # the window in front of that turn's screenshot
         self._planned_on: Frame | None = None  # the newest frame of the turn's request
+        self._console_ran = False  # the turn ended with a Return in a console
         self._last_word = False  # in circles too long: the next reply ends the task
         self._refused_streak = 0  # turns in a row that ran nothing because every line was refused
         # Repeated-inspect guard: the last inspected box, a thumbnail of what
@@ -2229,6 +2234,22 @@ class Brain:
             if not await self.ring.wait_for(lambda f, seq=frame.seq: f.seq > seq, ARRIVE_QUIET_S):
                 return
 
+    async def _console_quiet(self) -> None:
+        """A console in a page is a second or two behind its keys. A picture
+        taken before the output cost a turn that only looked again."""
+        since, until = self._last_dispatch_t or 0.0, self.clock.now() + CONSOLE_MAX_S
+        while (left := until - self.clock.now()) > 0:
+            new = [f for f in self.ring.latest(8) if f.t > since]
+            if len(new) > 1 and circles.alike(*(circles.thumb(f) for f in sorted(new, key=lambda f: f.seq)[-2:])):
+                return
+            seq = max((f.seq for f in new), default=-1)
+            if not await self.ring.wait_for(lambda f, seq=seq: f.seq > seq and f.t > since, left):
+                return
+
+    def _leftover(self) -> str | None:
+        """What to check before the task may end, once; None: nothing."""
+        return None
+
     def _add_left(self, frame: Frame, screens: int) -> None:
         """Send the last screen of the page it came from: back at the list of
         links, what a link's page said is only there."""
@@ -3219,6 +3240,7 @@ class Brain:
         await self.ground_target(utterance, self.ring.newest() or first)
         result = RunResult("max_turns")
         turn = 0
+        out_of_turns = False
         reread = False  # this turn was already planned again after an unreadable reply (#1060)
         blip_retried = False  # this turn was already planned again after a model blip
         while turn < self.cfg.max_turns:
@@ -3239,6 +3261,11 @@ class Brain:
                 self.print(f"stopped: {result.error}")
                 break
             turn += 1
+            late = self.clock.now() - start > self.cfg.max_seconds - LAST_TURN_S
+            if self.cfg.circles and not self._last_word and turn > 1 and (late or turn == self.cfg.max_turns):
+                self._last_word = out_of_turns = True
+                self.feedback.append(circles.LAST_TURN)
+                sent_images.keep_told(circles.LAST_TURN)
             early = None
             if (
                 self._turn_mutated
@@ -3352,6 +3379,8 @@ class Brain:
                 self._log("circles_end", turn=turn, said=word)
                 if word:
                     result.status, result.summary = "asked", word
+                elif out_of_turns:
+                    pass  # max_turns
                 else:
                     result.status = "stuck"
                     result.error = "went back and forth between the same screens without getting further"
@@ -3364,6 +3393,13 @@ class Brain:
                 result.status = "done"
                 result.summary = self._done_summary or " ".join(self.said[-2:]) or "answered"
                 break
+            if (self._done_summary is not None or self._asked()) and (told := self._leftover()):
+                self._done_summary = None
+                self.feedback.append(told)
+                sent_images.keep_told(told)
+                self._log("leftover", turn=turn)
+                await self._settle()
+                continue
             if self._done_summary is None and self._asked() and turn < self.cfg.max_turns and self._review():
                 continue
             if self._done_summary is None and self._asked():
@@ -3471,6 +3507,9 @@ class Brain:
                 break
             # Let the screen react before the next observation.
             await self._settle()
+            if self._console_ran:
+                self._console_ran = False
+                await self._console_quiet()
             if self._after_repeat(changes0, result):
                 break
             if self.cfg.circles:

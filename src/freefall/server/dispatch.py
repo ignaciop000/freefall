@@ -49,7 +49,7 @@ from ..safety.gate import (
     search_or_address_field,
 )
 from ..tasks.routines import Recording
-from .console import BROWSERS, CHANGES, ConsoleLine, changes, removes_files
+from .console import BROWSERS, CHANGES, ConsoleLine, about, changes, own_changes, removes_files
 
 
 def target(cmd, frame):
@@ -202,6 +202,20 @@ LOOK_AGAIN = (
     "another window is in front, go back to the one it was for. If it still makes sense, send exactly the same line: "
     "it runs without asking again."
 )
+# Once, when a task that changed something, or that is about something an
+# earlier one changed, wants to finish.
+BEFORE_DONE = (
+    "You want to finish. Check this once first.\n{}"
+    "- Where did the error show? Read the log of the very part that reported it (the daemon or agent that could not "
+    "connect, not only the server you restarted) and only what came after the last change: journalctl -u NAME --since "
+    "-2min --no-pager -n 15. A service that is active, or a log of another one without errors, proves nothing.\n"
+    "- If the error is still there the task is not done: go on. If you saw that it is gone, or no console is within "
+    "reach, or the task had nothing to do with this, send your last reply again, with what is left to do."
+)
+STILL_THERE = (
+    "- These changes of yours are still in place:\n{}\n  Undo now each one that has to do with what the user reported, "
+    "all of them. If the user only asked why, name them as the likely cause. Leave the ones the user wants.\n"
+)
 MAX_TOLD = 3  # refused console lines a task goes on after
 
 
@@ -242,6 +256,7 @@ class WireGate(SafetyGate):
         self.console_app: str | None = None
         self.checked = False  # the first change was looked at twice
         self.tell = ""  # why the last line did not run, when the task goes on
+        self.ran = ""  # what this task ran in consoles
         self.unanswered = False  # nobody answered the last question
         self.approved: tuple | None = None  # a yes for a line that did not run yet
         self.removal: str | None = None  # a line that removes named files: asks
@@ -487,6 +502,7 @@ class WireGate(SafetyGate):
         elif cmd.verb in ("press", "hold"):
             self.console.key(self.keys_down(cmd))
         if ran:
+            self.ran += ran + "\n"
             sent_images.keep_console(ran)
 
 
@@ -725,6 +741,7 @@ class SessionBrain(Brain):
     recording: Recording | None = None
     _recoveries = 0
     _told = 0
+    _left_checked = False
     unwritten = False  # the last text was refused and nothing was typed since
     stops_on_refused_line = False  # _dispatch below stops or recovers on each line
 
@@ -732,6 +749,19 @@ class SessionBrain(Brain):
         if self.unwritten:
             return "the last text was refused and is not in any document yet"
         return super()._app_check()
+
+    def _leftover(self) -> str | None:
+        gate = self.gate
+        if self._left_checked or not getattr(gate, "only_sensitive", False):
+            return None
+        left = [(text, items) for text, _, items in own_changes(this_task=True) if items]
+        title = self._start.meta["front_title"] if self._start is not None else ""
+        topic = " ".join([self.task, title, self._front_title or "", gate.ran])
+        rows = [f"  {text}" for text, items in left if about(items, topic)]
+        if not rows and not changes(gate.ran):
+            return None
+        self._left_checked = True
+        return BEFORE_DONE.format(STILL_THERE.format("\n".join(rows[-6:])) if rows else "")
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -904,6 +934,7 @@ class SessionBrain(Brain):
             await s.publish_tasks()
         elif cmd.verb in MUTATING:
             self._recoveries = 0
+            self._console_ran = getattr(self.gate, "in_console", False) and presses_return(cmd)
             if cmd.verb in TEXT_VERBS:
                 self.unwritten = False
             if self.recording is not None and timing.extra.get("verdict") in ("allow", "confirm"):

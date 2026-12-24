@@ -32,6 +32,11 @@ WARNING = (
     "now. If this cannot be done from here (it needs a server, a file or an answer you do not have), stop: use one "
     'say "..." to tell the user what you found, what is missing and what they can do.'
 )
+LAST_TURN = (
+    'The task is out of turns, so it ends with this reply. Do not click or type. Write one say "..." in the user\'s '
+    "language: what you found (the exact error and its likely cause), what you changed, and what is left to do, as the "
+    "one command or step that comes next. Do not say it is fixed unless you saw it."
+)
 LAST_WORD = (
     "You are still going round in circles, so the task ends with this reply. Do not click or type. Write one "
     'say "..." in the user\'s language: what you found, what stopped you, and what the user can do or tell you.'

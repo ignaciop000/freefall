@@ -141,7 +141,9 @@ the last six requests of the past half hour and how they ended. "Start over"
 forgets them; they are only in memory. They are context, never a yes: sensitive
 steps still ask. Each task is also told the commands with which Freefall changed something in a
 console in the last 24 hours, read from the records, also after "Start over" or a restart: what broke
-later may come from one of them. The bar moves out of the way when a step lands under it, and
+later may come from one of them. Each is marked as still in place or undone, and a task that changed something, or is about
+something changed before, checks those and the log of the part that failed once before it ends. A task out of turns
+or time uses its last turn to say what it found and what is left. The bar moves out of the way when a step lands under it, and
 goes back when the task ends. With a browser in front the planner gets the titles
 of all its tabs and where they are, also the ones cut off on the screen. In another window or tab it also gets the
 first screenshot of the task again, and back from a page, or from a window inside it, the last one of that. A task that goes back and forth between the same
