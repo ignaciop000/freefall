@@ -504,7 +504,12 @@ def own_changes(now: float | None = None, this_task: bool = False) -> list[tuple
 def recent_changes(now: float | None = None) -> str:
     """`own_changes` for the planner: the bar's own memory ends with a task,
     what broke does not."""
-    rows = [f"- {f'[{state}] ' if state else ''}{text}" for text, state, _ in own_changes(now)]
+    rows = []
+    for text, state, _ in own_changes(now):
+        if not state:
+            adds, gone = _touched(text.split("': ", 1)[-1])
+            state = "it took something out, and that is out" if gone and not adds else ""
+        rows.append(f"- {f'[{state}] ' if state else ''}{text}")
     return _CHANGES_HINT.format("\n".join(rows[-12:])) if rows else ""
 
 

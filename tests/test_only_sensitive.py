@@ -196,3 +196,77 @@ def test_the_bars_tasks_get_more_turns_unless_the_user_set_a_limit():
     assert limits() == (BAR_MAX_TURNS, BAR_MAX_SECONDS)
     assert limits(max_turns=3, max_seconds=60.0) == (3, 60.0)
     assert limits(only=False) == (Config().turns_for("drive"), Config().max_seconds)
+
+
+def steps(*rows, title="Scanopy", app="chrome"):
+    """Each line of one task with what it lands on (a list per read of the
+    client): what the gate says."""
+
+    async def quiet(*a, **k):
+        pass
+
+    async def run():
+        reads = []
+
+        async def landing(at=None):
+            return app, reads.pop(0) if len(reads) > 1 else reads[0]
+
+        s = SimpleNamespace(cfg=Config(), mode="drive", state={}, held=set(), typed_line=TypedLine(), cmd_id="c")
+        s.platform, s.confirmations, s.only_sensitive, s.landing, s.emit = "windows", True, True, landing, quiet
+        s.ring = SimpleNamespace(newest=lambda: SimpleNamespace(meta={"front_title": title}))
+        gate, out = WireGate(s, LocalDecider()), []
+        for line, *found in rows:
+            reads[:] = found
+            cmd = parse_line(line)
+            context = "Task: corregí estos puntos\nRecent: press return (ok); click 9 9 (delete, ok)"
+            out.append((await gate.sensitive(cmd, await gate.assess(cmd, None, context))).action)
+        return out
+
+    return asyncio.run(run())
+
+
+def test_looking_at_credentials_does_not_ask_but_changing_them_does(monkeypatch):
+    # Real case, 2026-12-24 17:49: five questions, all only to look.
+    monkeypatch.setattr("freefall.server.dispatch.LANDS_AGAIN_S", 0)
+    dialog = {"dialog": "Edit credentials"}
+    row = {"role": "cell", "title": "Edit Delete"}
+    looks = [
+        ("click 5 5", [button("Credentials")]),
+        ("click 5 5", [row], [button("Edit"), row]),  # the page was still opening
+        ("click 5 5", [], [button("Assignments", **dialog)]),
+        ("click 5 5", [button("Credential", **dialog)]),
+        ('type "epson"', [field("Filter credentials", "searchfield")]),
+    ]
+    assert steps(*looks) == ["allow"] * len(looks)
+    for line, el in [
+        ("click 5 5", button("Update", **dialog)),
+        ("click 5 5", button("Show value", **dialog)),
+        ("click 5 5", button("Copiar")),
+        ("click 5 5", button("Delete")),
+        ('type "otra"', field("Community String")),
+        ("press return", field("Name")),
+    ]:
+        assert steps(looks[0], (line, [el])) == ["allow", "confirm"], el
+    assert steps(looks[0], ("click 5 5", [])) == ["allow", "confirm"], "nobody can tell what it is"
+
+
+@pytest.mark.parametrize(
+    "el",
+    [
+        button("Sign in"),
+        button("Change password"),
+        button("Continue", dialog="Enter your password"),
+        button("Credentials", dialog="Delete these credentials?"),
+        button("Assignments", dialog="Sign in with your password"),
+        {"role": "cell", "title": "Edit Delete"},
+        button("Pay now"),
+    ],
+)
+def test_what_is_more_than_looking_still_asks(monkeypatch, el):
+    monkeypatch.setattr("freefall.server.dispatch.LANDS_AGAIN_S", 0)
+    assert steps(("click 5 5", [el])) == ["confirm"]
+
+
+def test_a_click_nobody_can_name_is_judged_by_the_request(monkeypatch):
+    monkeypatch.setattr("freefall.server.dispatch.LANDS_AGAIN_S", 0)
+    assert steps(("click 5 5", [])) == ["allow"], "not by the lines that ran before"

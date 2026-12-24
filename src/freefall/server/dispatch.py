@@ -31,7 +31,7 @@ from ..commands import (
     element_names,
     parse_line,
 )
-from ..decide.local import BACKS_OUT
+from ..decide.local import BACKS_OUT, risky
 from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
@@ -44,6 +44,7 @@ from ..safety.gate import (
     SafetyGate,
     Verdict,
     _unside,
+    always_ask_category,
     presses_focus,
     presses_return,
     search_or_address_field,
@@ -112,6 +113,9 @@ def crop_png(frame, a):
 READS_ITS_FRAME = frozenset({"inspect"})
 
 
+JPEG_NOISE = 12  # levels (0-255) a pixel differs between two pictures of the same thing
+
+
 def stale(cmd, frame, latest, now):
     if cmd.verb in ELEMENT_REF_VERBS:
         return False  # the client re-reads the element itself before acting
@@ -134,9 +138,11 @@ def stale(cmd, frame, latest, now):
 
     def pixels(f):
         with Image.open(BytesIO(f.jpeg)) as im:
-            return im.crop(box).tobytes()
+            return im.convert("RGB").crop(box).tobytes()
 
-    return pixels(frame) != pixels(latest)
+    a, b = pixels(frame), pixels(latest)
+    # A change elsewhere on the screen moves these by a level or two (JPEG).
+    return len(a) != len(b) or any(abs(p - q) > JPEG_NOISE for p, q in zip(a, b))
 
 
 def _reported_name(name: str) -> str:
@@ -235,6 +241,29 @@ LOOK_FIRST = (
     "was not run: the screen is another one since your click. Look at the screenshot first: the prompt in the console "
     "(root@NAME) says which machine it is. Type only if it is the one this command is for."
 )
+CHANGED_THERE = (
+    "was not run: that place on the screen changed after your screenshot. Often your last click worked and the page only "
+    "showed it now. Look at the new screenshot: if it already shows what you wanted, go on from there and do not click again."
+)
+# Looking at a list of credentials changes nothing: the name of a section or a
+# tab, whole. What is done there (save, show, copy, type) asks.
+SECTION = re.compile(
+    r"(api |access |saved |guardad\w+ )?(credentials?|credencial(es)?|passwords?|contraseñas?|passkeys?|"
+    r"api keys?|claves?( de api)?|secrets?|secretos?|tokens?)( guardad\w+)?( ?\(?\d+\)?)?",
+    re.IGNORECASE,
+)
+SECTION_ROLES = frozenset({"button", "link", "tab", "menuitem", "listitem", "text"})
+KEEPS = re.compile(
+    r"\b(save|update|apply|submit|create|add|ok|accept|confirm|reveal|show|view|copy|download|export|generate|rotate|"
+    r"regenerate|renew|enable|disable|guardar|actualizar|aplicar|crear|agregar|añadir|aceptar|confirmar|revelar|mostrar|"
+    r"ver|copiar|descargar|exportar|generar|renovar|activar|desactivar)\b",
+    re.IGNORECASE,
+)
+# In a window about credentials: these send, or take what was typed.
+GOES_ON = re.compile(r"\b(continue|next|yes|done|finish|siguiente|continuar|s[ií]|listo|finalizar)\b", re.IGNORECASE)
+SIGNS_IN = re.compile(r"\b(sign|log)[ -]?(in|on|up)\b|\blogin\b|inici\w+ sesi|registr|acceder|ingres", re.IGNORECASE)
+REMOVES = re.compile(r"\b(delete|remove|revoke|elimin|borr|quitar|revoc)", re.IGNORECASE)
+LANDS_AGAIN_S = 0.4
 MAX_TOLD = 3  # refused console lines a task goes on after
 
 
@@ -284,13 +313,68 @@ class WireGate(SafetyGate):
         self.unanswered = False  # nobody answered the last question
         self.approved: tuple | None = None  # a yes for a line that did not run yet
         self.removal: str | None = None  # a line that removes named files: asks
+        self.among_keys: str | None = None  # the window where it opened a list of credentials
 
     async def assess(self, cmd, frame=None, context="", *args, **kwargs):
         if self.only_sensitive and (request := getattr(self.s, "answers", None)):
             # "The first one" after "pay the bill": still about paying.
             context += f"\nIt may answer a question about: {request}"
         self.context = context
+        if self.only_sensitive and cmd.verb in CLICKS:
+            # A click nobody can name is judged by what the user asked for,
+            # not by the lines that ran before it.
+            context = "\n".join(r for r in context.splitlines() if not r.startswith("Recent: "))
         return await super().assess(cmd, frame, context, *args, **kwargs)
+
+    async def click_lands(self, at):
+        """What a click lands on. A page that is still opening answers with
+        nothing, or with the row around the button: asked once more then."""
+        app, els = await self.s.landing(at)
+        if not els or els[0].get("role") in ("cell", "row", "group"):
+            await asyncio.sleep(LANDS_AGAIN_S)
+            again = await self.s.landing(at)
+            app, els = again if again[1] else (app, els)
+        if len(els) > 1 and els[0].get("role") in ("button", "link") and element_names(els[0]):
+            if els[1].get("role") in ("cell", "row"):
+                els = els[:1]  # a row is named after all its buttons: "Edit Delete"
+        return app, els
+
+    def section(self, cmd, els) -> bool:
+        """Whether a click only opens a section or a tab with credentials."""
+        if cmd.verb != "click" or cmd.args.get("button", "left") != "left" or not els:
+            return False
+        for e in els:
+            names, dialog = element_names(e), element_dialog(e)
+            if e.get("role") not in SECTION_ROLES or not names or LOSES.search(dialog) or REMOVES.search(dialog):
+                return False
+            if all(SECTION.fullmatch(n.strip()) for n in names):
+                continue
+            # Another tab of a window about credentials, that only shows it.
+            if (
+                not dialog
+                or SIGNS_IN.search(dialog)
+                or any(r.search(n) for n in names for r in (KEEPS, GOES_ON, SIGNS_IN, REMOVES, LOSES))
+                or any(risky(n) or always_ask_category(n) for n in names)
+                or always_ask_category(dialog) != "credentials"
+            ):
+                return False
+        return True
+
+    def among(self, cmd, els, typing) -> str:
+        """Why a step asks in the window where a list of credentials was
+        opened, or "": it may save, show or write one."""
+        if self.among_keys is None or self.among_keys != front_window(self.s.ring.newest()):
+            return ""
+        if typing:
+            search = els and (search_or_address_field(els[0]) or els[0].get("role") == "searchfield")
+            return "" if search else "it writes among credentials"
+        if cmd.verb in CLICKS and not els:
+            return "nobody can tell what this is, among credentials"
+        if cmd.verb in CLICKS and not (els and els[0].get("role") in TEXT_INPUT_ROLES) or presses_focus(cmd):
+            for e in els:
+                if any(KEEPS.search(n) for n in element_names(e)):
+                    return f"{element_describe(e)}, among credentials"
+        return ""
 
     def text_rules(self, text):
         v = super().text_rules(text)
@@ -346,15 +430,22 @@ class WireGate(SafetyGate):
                 return rule
         app, els = None, []
         if cmd.verb in CLICKS:
-            app, els = await self.s.landing((a.get("x2", a.get("x")), a.get("y2", a.get("y"))))
+            app, els = await self.click_lands((a.get("x2", a.get("x")), a.get("y2", a.get("y"))))
         elif text or cmd.verb in ("press", "hold") and a.get("key") != "mouse":
             app, els = await self.s.landing()
         elif cmd.verb != "open":
             return rule or v  # the mouse button held or let go: as assessed
-        if why := self.always_ask(cmd, "", els, self.context, els):
+        opens = self.section(cmd, els)
+        if not opens and (why := self.always_ask(cmd, "", els, self.context, els)):
             return Verdict("confirm", f"always asks: {why}", force=True)
         if rule is not None:
             return rule
+        if opens:
+            self.among_keys = front_window(self.s.ring.newest())
+            return Verdict("allow", "opens a section")
+        typing = (text or presses_return(cmd)) and not self.is_console(app, els)
+        if why := self.among(cmd, els, typing):
+            return Verdict("confirm", why)
         keys = self.keys_down(cmd)
         all_selected, self.all_selected = self.all_selected, keys == {"control", "a"}
         if keys == {"control", "n"}:
@@ -481,6 +572,10 @@ class WireGate(SafetyGate):
             await s.label("Working")
             return approved is True
         before = s.ring.newest()
+        if cmd.verb in CLICKS and self.planned is not None and stale(cmd, self.planned, before, s.clock.now()):
+            await s.label("Working")
+            self.tell = CHANGED_THERE  # it would not run after a yes either
+            return False
         this = (summary, self.console.text or "", front_window(before))
         known, self.approved = self.approved == this, None
         if known:
@@ -808,6 +903,9 @@ class SessionBrain(Brain):
             return "the last text was refused and is not in any document yet"
         return super()._app_check()
 
+    def _bar(self) -> bool:
+        return bool(getattr(self.gate, "only_sensitive", False))
+
     def _has_changed(self) -> bool:
         return changes(getattr(self.gate, "ran", ""))
 
@@ -995,6 +1093,9 @@ class SessionBrain(Brain):
             self._refused_turn = True
             self.interrupt("command rejected")
             if error == "stale_target":
+                if self._bar():
+                    self.feedback.append(f"{cmd.as_written} {CHANGED_THERE}")
+                    sent_images.keep_told(CHANGED_THERE)
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
             elif (hint := recoverable(error, s.mode)) and self._recoveries < MAX_RECOVERIES:
@@ -1012,7 +1113,9 @@ class SessionBrain(Brain):
             await s.publish_tasks()
         elif cmd.verb in MUTATING:
             self._recoveries = 0
-            self._console_ran = getattr(self.gate, "in_console", False) and presses_return(cmd)
+            self._console_ran = getattr(self.gate, "in_console", False) and (
+                presses_return(cmd) or cmd.verb in TEXT_VERBS and cmd.args["text"].endswith("\n")
+            )
             if cmd.verb in TEXT_VERBS:
                 self.unwritten = False
             if self.recording is not None and timing.extra.get("verdict") in ("allow", "confirm"):

@@ -243,6 +243,38 @@ def sends_keys(cmd: Command) -> bool:
 ARRIVE_QUIET_S, ARRIVE_MAX_S = 0.7, 2.0
 # After Return in a console: until its output has come, this long at most.
 CONSOLE_MAX_S = 4.0
+CLICK_SHOWS_S = 2.5  # how long a click may take to show on a page
+CLICK_MAX_S = 5.0
+CONSOLE_STILL = (
+    "The console stopped writing after your command. If the prompt shows again below the output, the command is over and "
+    "that is all of it: read it now, do not wait for more."
+)
+WAITED = (
+    "You waited and the screen is still the same: there is nothing more to come. Read what it shows and go on, do not wait "
+    "again."
+)
+FIXES = re.compile(
+    r"\b(corr[eií]g|corre[gj]|arregl|soluci|resolv|resuelv|repar|actualiz|fix|repair|solve|resolve|correct|updat|upgrad)",
+    re.IGNORECASE,
+)
+
+
+ONLY_LOOKED_AT = 8  # turns without a change in a task that asks for a fix, before the model is told
+ONLY_LOOKED = (
+    f"{ONLY_LOOKED_AT} turns and nothing is fixed yet: you only looked. Stop studying all the items together. Take the one "
+    "you can finish from here (an upgrade: run the installation's own update command in its console) and do it now, then "
+    "the next. For one that is better left or needs something you do not have, note that once and do not go back to it. "
+    "A setting that is already as it should be is closed too: never change something only to have changed something. "
+    "If nothing at all can be done from here, give your answer in this reply."
+)
+
+
+def wants_fix(request: str) -> bool:
+    """Whether the user asked to put something right: more than one thing may
+    be left when the model says it is done."""
+    return bool(FIXES.search(request))
+
+
 # So near its time limit a task of the bar gets its last turn.
 LAST_TURN_S = 45.0
 
@@ -2249,6 +2281,38 @@ class Brain:
             if not await self.ring.wait_for(lambda f, seq=seq: f.seq > seq and f.t > since, left):
                 return
 
+    def _bar(self) -> bool:
+        """Whether this is a task of the Windows bar on the whole screen."""
+        return False
+
+    async def _click_quiet(self) -> None:
+        """A page shows what a click did a second or two later, after the
+        button's own colour. A picture from before made the planner click
+        again, on something that had moved by then. Wait until it shows and
+        stands still, at most CLICK_MAX_S; CLICK_SHOWS_S when nothing does."""
+        planned, since = self._planned_on, self._last_dispatch_t
+        if planned is None or since is None:
+            return
+        before = circles.thumb(planned)
+        while (now := self.clock.now()) < since + CLICK_MAX_S:
+            new = sorted((f for f in self.ring.latest(8) if f.t > since), key=lambda f: f.seq)
+            shown = bool(new) and not circles.alike(before, circles.thumb(new[-1]))
+            still = len(new) > 1 and circles.alike(*(circles.thumb(f) for f in new[-2:]))
+            if shown and still or not shown and now >= since + CLICK_SHOWS_S:
+                return
+            seq = max((f.seq for f in new), default=-1)
+            left = since + (CLICK_MAX_S if shown else CLICK_SHOWS_S) - now
+            got = await self.ring.wait_for(lambda f, seq=seq: f.seq > seq and f.t > since, left)
+            if got is None:
+                return
+
+    def _waited_for_nothing(self) -> bool:
+        """This turn only waited, and the screen is the one it was planned on."""
+        verbs, now = self._turn_verbs - {"note"}, self.ring.newest()
+        if not verbs or not verbs <= {"wait", "sleep"} or self._planned_on is None or now is None:
+            return False
+        return circles.alike(circles.thumb(self._planned_on), circles.thumb(now))
+
     def _has_changed(self) -> bool:
         """Whether this task changed something in a console."""
         return False
@@ -2348,18 +2412,24 @@ class Brain:
     def _review(self) -> bool:
         """Once per task, an answer given away from where the task began is
         checked against that screen before it is the last word."""
-        if not self._away or self._reviewed:
+        if self._reviewed or not (self._away or self._bar() and self._ran_action):
             return False
         self._reviewed = True
+        self._circles, self._reopens = circles.Circles(), 0  # room to do what is left
+        answer = self._done_summary if self._done_summary is not None and not self.said else self.said[-1]
         told = (
-            f"You answered {self.said[-1]!r}. Check it against the screen when the task began and your notes. "
+            f"You answered {answer!r}. Check it against the screen when the task began and your notes. "
             "If it asks for something shown there, or leaves out an item, write one say with the whole answer: "
             "each item, what fixes it, what you need. If it is right, write the same say again. If an item asks for "
             "something you can do from here (an upgrade, a setting nothing advises against), it is not finished: do it "
-            "now, the user is asked before a change. " + self._did()
+            "now. Never answer that a step needs the user's approval: send the command, and Freefall asks them. If you "
+            "say that something is not there or not running, name where you looked: on a server with several machines "
+            "or containers, first look at their list for one with that name. " + self._did()
         )
         self.feedback.append(told)
-        self._log("answer_review", said=self.said[-1])
+        sent_images.keep_told(told)
+        sent_images.keep_event("repaso de la respuesta")
+        self._log("answer_review", said=answer)
         return True
 
     def _tab_list(self, tabs: list, frame: Frame) -> str:
@@ -3455,7 +3525,9 @@ class Brain:
                 self._log("leftover", turn=turn)
                 await self._settle()
                 continue
-            if self._done_summary is None and self._asked() and turn < self.cfg.max_turns and self._review():
+            finishes = self._asked() if self._done_summary is None else self._bar() and wants_fix(self.task)
+            if finishes and turn < self.cfg.max_turns and self._review():
+                self._done_summary = None
                 continue
             if self._done_summary is None and self._asked():
                 # The model needs the user (the prompt says: use say). Another
@@ -3561,10 +3633,22 @@ class Brain:
                 result.status, result.summary = "done", summary
                 break
             # Let the screen react before the next observation.
+            clicked = self._last_mutating_cmd is not None and self._last_mutating_cmd.verb in ("click", "double")
             await self._settle()
             if self._console_ran:
                 self._console_ran = False
                 await self._console_quiet()
+                if self._bar():
+                    self.feedback.append(CONSOLE_STILL)
+            elif clicked and self._bar():
+                await self._click_quiet()
+            if turn == ONLY_LOOKED_AT and self._bar() and wants_fix(self.task) and not self._has_changed():
+                self.feedback.append(ONLY_LOOKED)
+                sent_images.keep_told(ONLY_LOOKED)
+                sent_images.keep_event(f"{turn} turnos sin arreglar nada: que haga un punto por vez")
+            if self._bar() and self._waited_for_nothing():
+                self.feedback.append(WAITED)
+                sent_images.keep_told(WAITED)
             if self._after_repeat(changes0, result):
                 break
             if self.cfg.circles:

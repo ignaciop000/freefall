@@ -21,12 +21,12 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
     IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
-    IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Element, TreeScope_Subtree,
-    UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId,
-    UIA_DocumentControlTypeId, UIA_ExpandCollapsePatternId, UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId,
-    UIA_InvokePatternId, UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId,
-    UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId, UIA_NativeWindowHandlePropertyId, UIA_PROPERTY_ID,
-    UIA_ProcessIdPropertyId, UIA_SelectionItemIsSelectedPropertyId, UIA_SelectionItemPatternId,
+    IUIAutomationTogglePattern, IUIAutomationTreeWalker, IUIAutomationValuePattern, TreeScope_Element,
+    TreeScope_Subtree, UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId,
+    UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_ExpandCollapsePatternId, UIA_HasKeyboardFocusPropertyId,
+    UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId,
+    UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId, UIA_NativeWindowHandlePropertyId,
+    UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemIsSelectedPropertyId, UIA_SelectionItemPatternId,
     UIA_TabItemControlTypeId, UIA_TogglePatternId, UIA_ValuePatternId, UIA_WindowIsModalPropertyId,
 };
 use windows::core::BSTR;
@@ -110,6 +110,45 @@ impl WinAx {
                 store: Vec::new(),
                 last: Vec::new(),
             })
+        }
+    }
+
+    /// The control at the point inside a row or a cell. A browser answers with
+    /// the cell when the page has just changed. Anything else is left as it is.
+    fn inside(
+        &self,
+        hit: IUIAutomationElement,
+        walker: &IUIAutomationTreeWalker,
+        point: (i64, i64),
+    ) -> IUIAutomationElement {
+        const DEEP: usize = 6;
+        const MOST: usize = 60;
+        // SAFETY: cached reads and UIA client calls on this thread; a failure ends the walk.
+        unsafe {
+            if !hit.CachedControlType().is_ok_and(|c| uia::holds_controls(c.0)) {
+                return hit;
+            }
+            let mut at = hit;
+            for _ in 0..DEEP {
+                let mut children = Vec::new();
+                let mut child = walker.GetFirstChildElementBuildCache(&at, &self.one);
+                while let Ok(c) = child
+                    && children.len() < MOST
+                {
+                    child = walker.GetNextSiblingElementBuildCache(&c, &self.one);
+                    children.push(c);
+                }
+                let rects: Vec<[i64; 4]> = children
+                    .iter()
+                    .map(|c| c.CachedBoundingRectangle().unwrap_or_default())
+                    .map(|r| [r.left, r.top, r.right - r.left, r.bottom - r.top].map(i64::from))
+                    .collect();
+                match uia::child_at(&rects, point) {
+                    Some(i) => at = children.swap_remove(i),
+                    None => break,
+                }
+            }
+            at
         }
     }
 
@@ -318,6 +357,7 @@ impl Accessibility for WinAx {
 
     fn landing(&mut self, at: Option<(f64, f64)>) -> (Option<String>, Vec<AxElement>) {
         const NOTHING: (Option<String>, Vec<AxElement>) = (None, Vec::new());
+        let point = at;
         self.store.clear();
         self.last.clear();
         // SAFETY: UIA client calls on this thread; each failure ends the read.
@@ -339,6 +379,9 @@ impl Accessibility for WinAx {
         let (Ok(mut at), Ok(walker)) = (found, unsafe { self.uia.ControlViewWalker() }) else {
             return NOTHING;
         };
+        if let Some((x, y)) = point {
+            at = self.inside(at, &walker, (x as i64, y as i64));
+        }
         let start = probe::memo_start_time();
         let mut app = None;
         let mut out: Vec<AxElement> = Vec::new();

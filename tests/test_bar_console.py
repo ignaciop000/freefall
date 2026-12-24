@@ -518,6 +518,7 @@ def test_what_is_still_in_place(tmp_path, monkeypatch):
     monkeypatch.setenv(sent_images.ENV, str(tmp_path / "2026-12-24_13-50-00"))
     assert [state for _, state, _ in own_changes(now)] == ["undone", "undone", "", ""]
     assert "- [undone] 2026-12-24 11:17:01" in recent_changes(now)
+    assert recent_changes(now).count("- [it took something out, and that is out] ") == 2
 
 
 def test_it_does_not_finish_with_its_own_change_in_place(monkeypatch):
@@ -527,9 +528,9 @@ def test_it_does_not_finish_with_its_own_change_in_place(monkeypatch):
     look = 'type "systemctl status scanopy"\npress return\n'
     _, _, told, state = asyncio.run(bar_task(monkeypatch, [look, finish, finish]))
     assert "still in place:\n  echo A" in told[2] and state == "done" and len(told) == 3
-    # Nothing to do with it: no extra turn.
-    _, _, told, _ = asyncio.run(bar_task(monkeypatch, ['type "uptime"\npress return\n', finish]))
-    assert len(told) == 2
+    # Nothing to do with it: only the look at the whole answer that every fix gets.
+    _, _, told, _ = asyncio.run(bar_task(monkeypatch, ['type "uptime"\npress return\n', finish, finish]))
+    assert len(told) == 3 and "still in place" not in told[2] and "You answered 'Listo.'" in told[2]
 
 
 def test_a_log_since_another_time_is_the_same_look():
@@ -666,3 +667,37 @@ def test_the_record_has_the_commands_and_not_a_password(tmp_path, monkeypatch):
     kept = (tmp_path / "t" / "console.txt").read_text("utf-8")
     assert "pct list" in kept and "[15 chars]" in kept and kept.count("\n") == 5
     assert "hunter2" not in kept
+
+
+def test_a_click_on_what_has_changed_is_not_asked_and_noise_is_no_change(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    # Real case, 2026-12-24 17:53: a yes for a click that could not run any more.
+    from io import BytesIO
+
+    from PIL import Image
+
+    from freefall.server.dispatch import CHANGED_THERE, stale
+    from freefall.types import Frame
+
+    def frame(grey, t):
+        out = BytesIO()
+        Image.new("RGB", (200, 100), (grey,) * 3).save(out, "PNG")
+        return Frame(out.getvalue(), 200, 100, t, meta={"front_title": "Scanopy"})
+
+    old, noise, other = frame(100, 1), frame(104, 5), frame(180, 5)
+    cmd = parse_line("click 50 50")
+    assert not stale(cmd, old, noise, 9) and stale(cmd, old, other, 9)
+
+    async def label(value):
+        pass
+
+    async def request(*a, **k):
+        raise AssertionError("asked")
+
+    s = SimpleNamespace(cfg=Config(), mode="drive", state={}, held=set(), typed_line=TypedLine(), cmd_id="c")
+    s.platform, s.confirmations, s.only_sensitive, s.label, s.request = "windows", True, True, label, request
+    s.clock, s.ring = SimpleNamespace(now=lambda: 9), SimpleNamespace(newest=lambda: other)
+    gate = WireGate(s, LocalDecider())
+    gate.planned = old
+    assert asyncio.run(gate.ask(cmd, SimpleNamespace(reason="risk 1.00 >= 0.6", force=False))) is False
+    assert gate.tell == CHANGED_THERE

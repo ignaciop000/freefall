@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image, ImageDraw
 
+from freefall.brain.loop import ONLY_LOOKED, ONLY_LOOKED_AT, WAITED, wants_fix
 from freefall.brain import sent_images
 from freefall.brain.circles import LAST_WORD, NOTHING_NEW, WARNING, Circles
 from freefall.config import Config
@@ -375,3 +376,78 @@ def test_a_reply_to_a_question_about_paying_is_still_about_paying():
     assert "pagá la factura de luz" in asked
     assert outcome("click 5 5", [], task=asked.removeprefix("Task: ")) == "asks"
     assert asyncio.run(context(None)) == "Task: la primera"
+
+
+def bar_brain(monkeypatch, replies, titles):
+    brain, sent = away_brain(monkeypatch, replies, titles)
+    brain._bar = lambda: True
+    return brain, sent
+
+
+@pytest.mark.parametrize("last", ['say "Falta actualizar."\n', 'done "Falta actualizar."\n'])
+def test_what_it_was_asked_to_fix_is_checked_also_where_it_began(monkeypatch, last):
+    # Real case, 2026-12-24 17:54: "the upgrade needs your approval", and it never asked.
+    monkeypatch.setattr("freefall.brain.loop.CLICK_SHOWS_S", 0.01)
+    brain, sent = bar_brain(monkeypatch, ["click 5 5\n", last, last], ["Scanopy"])
+    asyncio.run(brain.run("podes corregir estos puntos"))
+    assert len(sent) == 3 and "You answered 'Falta actualizar.'" in sent[2][0]
+    assert "Never answer that a step needs the user's approval" in sent[2][0] and "look at their list" in sent[2][0]
+
+
+def test_a_task_that_fixes_nothing_ends_at_done():
+    assert not wants_fix("abrí el Bloc de notas y escribí una lista")
+    for request in ("podes corregir estos puntos", "corregí esto", "arreglalo", "actualizá scanopy", "fix it"):
+        assert wants_fix(request), request
+
+
+def test_waiting_for_nothing_is_told(monkeypatch):
+    # Real case, 2026-12-24 17:52: four turns waited for an output that was there.
+    brain, sent = bar_brain(monkeypatch, ["wait 10\n", "wait 10\n", 'say "Listo."\n'], ["Proxmox"])
+    brain.provider.stream = _same_screen(brain, sent)
+    asyncio.run(brain.run("mirá la consola"))
+    assert WAITED in sent[1][0]
+
+
+def _same_screen(brain, sent):
+    stream = type(brain.provider).stream.__get__(brain.provider)
+
+    def seen(messages, images, **kw):
+        sent.append((messages[-1].content, list(images)))
+        brain.ring.push(Frame(picture(0).jpeg, 1280, 720, 1.0 + len(sent), meta={"front_title": "Proxmox"}))
+        return stream(messages, images=images, **kw)
+
+    return seen
+
+
+@pytest.mark.parametrize("shows_at,least", [(0.3, 0.3), (None, 0.5)])
+def test_after_a_click_it_waits_until_the_page_shows_it(monkeypatch, shows_at, least):
+    # Real case, 2026-12-24 17:53: pictures from before a dialog opened, and the same click again.
+    monkeypatch.setattr("freefall.brain.loop.CLICK_SHOWS_S", 0.5)
+    brain, _ = bar_brain(monkeypatch, [], ["Scanopy"])
+
+    async def go():
+        began = brain.clock.now()
+        brain._planned_on, brain._last_dispatch_t = picture(0), began
+
+        async def page():
+            while True:
+                await asyncio.sleep(0.05)
+                now = brain.clock.now()
+                shown = shows_at is not None and now - began >= shows_at
+                brain.ring.push(Frame(picture(3 if shown else 0).jpeg, 1280, 720, now))
+
+        feeding = asyncio.create_task(page())
+        await brain._click_quiet()
+        feeding.cancel()
+        return brain.clock.now() - began, brain.ring.newest().jpeg
+
+    took, last = asyncio.run(go())
+    assert least <= took < 2 and (last == picture(3).jpeg) == (shows_at is not None)
+
+
+@pytest.mark.parametrize("changed,told_at", [(False, [ONLY_LOOKED_AT]), (True, [])])
+def test_only_looking_at_what_it_was_asked_to_fix_is_told_once(monkeypatch, changed, told_at):
+    brain, sent = bar_brain(monkeypatch, ["wait 10\n"] * 10 + ['say "x"\n'] * 2, ["Scanopy"] + ["Proxmox"] * 12)
+    brain.cfg.max_turns, brain._has_changed = 13, lambda: changed
+    asyncio.run(brain.run("podes corregir estos puntos"))
+    assert [i for i, (text, _) in enumerate(sent) if ONLY_LOOKED in text] == told_at

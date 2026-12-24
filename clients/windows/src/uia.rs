@@ -201,6 +201,23 @@ pub fn pressable(role: &str) -> bool {
     )
 }
 
+/// A row or a cell of a table is named after every button in it, so the name
+/// does not say which one a click there presses.
+pub fn holds_controls(control_type: i32) -> bool {
+    matches!(role(control_type), "cell" | "row" | "listitem")
+}
+
+/// Which of the children at `rects` (left, top, width, height) is at the point:
+/// the smallest, as a button inside a wider group.
+pub fn child_at(rects: &[[i64; 4]], (x, y): (i64, i64)) -> Option<usize> {
+    rects
+        .iter()
+        .enumerate()
+        .filter(|(_, [l, t, w, h])| (*l..l + w).contains(&x) && (*t..t + h).contains(&y))
+        .min_by_key(|(_, [_, _, w, h])| w * h)
+        .map(|(i, _)| i)
+}
+
 /// The element of `Accessibility::landing` for one node on the way up from
 /// where a step lands: the `first` one that says something, then only a
 /// control around it. Role and names, never a value; of a password field only
@@ -410,6 +427,16 @@ mod tests {
         let mut password = node("field", "Password");
         password.secure = true;
         assert_eq!(named(&password, true), got(SECURE_ROLE, ""));
+    }
+
+    #[test]
+    fn a_click_in_a_cell_is_on_the_button_at_that_point() {
+        let buttons = [[1820, 590, 36, 36], [1860, 590, 36, 36], [1800, 580, 110, 60]];
+        assert_eq!(child_at(&buttons, (1840, 607)), Some(0));
+        assert_eq!(child_at(&buttons, (1875, 607)), Some(1));
+        assert_eq!(child_at(&buttons, (1858, 607)), Some(2));
+        assert_eq!(child_at(&buttons, (10, 10)), None);
+        assert!(holds_controls(control::DATA_ITEM) && !holds_controls(control::BUTTON));
     }
 
     #[test]
