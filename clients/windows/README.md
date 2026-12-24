@@ -127,6 +127,13 @@ and zooms the planner was sent, as they were sent, so whatever was on the screen
 is in them. It all stays on this computer: the newest 200 records, and the
 screenshots of the newest 30.
 
+When Freefall asks you something, type the answer in the bar: each task is told
+the last six requests of the past half hour and how they ended. "Start over"
+forgets them; they are only in memory. They are context, never a yes: sensitive
+steps still ask. The bar moves out of the way when a step lands under it, and
+goes back when the task ends. A task that goes back and forth between the same
+screens is told so, then stopped with what it found (`brain/circles.py`).
+
 An orange drop flies to where each step lands. It only draws. Clicks pass through it, screenshots
 leave it out, and it goes a moment after the task ends.
 

@@ -32,6 +32,8 @@ pub struct ClientConfig {
     /// Whole-screen Drive asks only before sensitive steps. Never set where no
     /// one can answer.
     pub only_sensitive: bool,
+    /// Earlier tasks of the window, for a reply to a question.
+    pub earlier: Vec<crate::protocol::EarlierTask>,
     pub confirm: ConfirmPolicy,
     /// `platform` in session.create (macos, windows, linux): the brain plans
     /// ctrl shortcuts on Windows and Linux. From the client name by default.
@@ -53,6 +55,7 @@ impl ClientConfig {
             scope: CaptureScope::FullScreen { display: 1 },
             drive_consent: false,
             only_sensitive: false,
+            earlier: Vec::new(),
             confirm: ConfirmPolicy::Deny,
             platform: platform_of(client_name).map(str::to_string),
             owner_token: None,
@@ -315,6 +318,11 @@ impl<T: Transport> Client<T> {
             capabilities,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
             only_sensitive: self.names_landings().then_some(true),
+            earlier: if self.names_landings() {
+                self.cfg.earlier.clone()
+            } else {
+                Vec::new()
+            },
             platform: self.cfg.platform.clone(),
             owner_nonce: None,
             owner_proof: None,

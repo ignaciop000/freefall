@@ -1,0 +1,129 @@
+"""A reply in the Windows bar carries on with the task that asked, and a task
+that goes round in circles ends with what it found."""
+
+import asyncio
+import io
+from types import SimpleNamespace
+
+import pytest
+from PIL import Image, ImageDraw
+
+from freefall.brain.circles import LAST_WORD, WARNING, Circles
+from freefall.config import Config
+from freefall.server.dispatch import WireGate
+from freefall.server.session import ANSWERS_HINT, Session, bar_history
+from freefall.types import Frame
+
+from brain_host import as_brain_host
+from test_guide import guide_brain
+from test_only_sensitive import outcome
+
+
+@pytest.fixture(autouse=True)
+def _windows_brain(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+
+
+def picture(n, pointer=(0, 0)):
+    img = Image.new("RGB", (1280, 720), "white")
+    d = ImageDraw.Draw(img)
+    d.rectangle((100 * n, 200, 100 * n + 300, 500), fill="navy")
+    d.rectangle((*pointer, pointer[0] + 10, pointer[1] + 16), fill="black")
+    out = io.BytesIO()
+    img.save(out, "JPEG", quality=80)
+    return Frame(out.getvalue(), 1280, 720, 0.1)
+
+
+def test_two_tabs_back_and_forth_are_circles():
+    c = Circles()
+    turns = [
+        c.turn(picture(i % 2, (600 + i, 20)), [f"click {[900, 700][i % 2] + i % 5} 25" + " left" * (i % 3 == 0)])
+        for i in range(12)
+    ]
+    told = [t for t in turns if t]
+    assert turns[:4] == [None] * 4 and told[0] is WARNING and LAST_WORD in told
+
+
+@pytest.mark.parametrize(
+    "screens,steps",
+    [
+        ([0] * 12, [f"click 50 {40 * i}" for i in range(12)]),  # a list of checkboxes
+        (list(range(12)), ["click 900 600"] * 12),  # a wizard's Next
+        ([0] * 12, ["click 900 600"] * 12),  # a + button: the repeated-step guard's
+        ([0, 1] * 6, ["wait 2000"] * 12),
+        ([0, 1] * 6, [f'type "line {"x" * i}"' for i in range(12)]),
+    ],
+)
+def test_work_that_gets_on_is_not(screens, steps):
+    c = Circles()
+    assert not any([c.turn(picture(n), [s]) for n, s in zip(screens, steps)])
+
+
+def test_a_task_in_circles_is_told_then_ends_with_its_last_word(monkeypatch):
+    as_brain_host(monkeypatch, "macos")  # guide_brain's gate
+    replies = [f"click {[300, 100][i % 2]} 20\n" for i in range(9)] + ['say "Falta el servidor."\n'] * 9
+    brain, _ = guide_brain(replies)
+    brain.cfg.guide, brain.cfg.circles, brain.cfg.max_turns = False, True, 30
+    brain.cfg.app_response_timeout_s = 0.01
+    heard = []
+
+    async def seen(n):
+        heard.append(" ".join(brain.feedback))
+        brain.ring.push(Frame(picture(n % 2).jpeg, 1280, 720, float(n)))
+        brain._turn_actions = [replies[n - 1].strip()]
+        brain._planned_on = brain.ring.newest()
+        if "ends with this reply" in heard[-1]:
+            brain.said.append("Falta el servidor.")
+        return 1, False
+
+    brain._turn = seen
+    result = asyncio.run(brain.run("corregí los avisos"))
+    assert (result.status, result.summary) == ("asked", "Falta el servidor.")
+    assert any("round in circles: in most" in h for h in heard)
+
+
+def session(rows, only=True, owner=True):
+    s = Session(Config(provider="fake:"))
+    s.owner = owner
+    s.only_sensitive = only
+    s.earlier = bar_history(rows)
+    s.mode = "drive"
+    return s
+
+
+ASKED = [{"request": "corregí los warnings", "result": "¿Cuáles warnings querés que corrija?"}]
+
+
+def test_the_planner_gets_the_earlier_request_and_its_question():
+    b = session(ASKED).brain(planning=True)
+    hint = next(h for h in b.hints if "EARLIER TASKS" in h)
+    assert "corregí los warnings" in hint and "¿Cuáles warnings" in hint and hint.startswith(ANSWERS_HINT)
+    assert hint in b.private_hints, "never in a log"
+    b = session([{"request": "abrí la calculadora", "result": "Listo."}]).brain(planning=True)
+    assert not any(ANSWERS_HINT in h for h in b.hints)
+
+
+def test_only_well_formed_rows_count():
+    rows = [{"request": "a"}, 7, {"request": " ", "result": "x"}, {"request": "b", "result": 3}]
+    assert bar_history(rows) == [] and bar_history("x") == [] and bar_history(None) == []
+    many = [{"request": f"r{i}", "result": "y" * 900} for i in range(9)]
+    assert [q for q, _, _ in bar_history(many)] == ["r3", "r4", "r5", "r6", "r7", "r8"]
+    assert len(bar_history(many)[0][1]) == 600
+
+
+def test_a_reply_to_a_question_about_paying_is_still_about_paying():
+    async def context(answers):
+        s = SimpleNamespace(
+            cfg=Config(), mode="drive", state={}, held=set(), typed_line=None, only_sensitive=True, answers=answers
+        )
+        gate = WireGate(s, None)
+        from freefall.commands import parse_line
+
+        await gate.assess(parse_line("click 5 5"), None, "Task: la primera")
+        return gate.context
+
+    assert outcome("click 5 5", [], task="la primera") == "allow"
+    asked = asyncio.run(context("pagá la factura de luz"))
+    assert "pagá la factura de luz" in asked
+    assert outcome("click 5 5", [], task=asked.removeprefix("Task: ")) == "asks"
+    assert asyncio.run(context(None)) == "Task: la primera"

@@ -266,6 +266,8 @@ impl Accessibility for WinAx {
                         x: x as i32,
                         y: y as i32,
                     };
+                    // The gate must be told what the click lands on once the bar is out of the way.
+                    probe::make_room(windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(p), x, y);
                     self.uia.ElementFromPointBuildCache(p, &self.one)
                 }
                 None => self.uia.GetFocusedElementBuildCache(&self.one),

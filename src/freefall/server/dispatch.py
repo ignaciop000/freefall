@@ -198,6 +198,9 @@ class WireGate(SafetyGate):
         self.all_selected = False
 
     async def assess(self, cmd, frame=None, context="", *args, **kwargs):
+        if self.only_sensitive and (request := getattr(self.s, "answers", None)):
+            # "The first one" after "pay the bill": still about paying.
+            context += f"\nIt may answer a question about: {request}"
         self.context = context
         return await super().assess(cmd, frame, context, *args, **kwargs)
 
@@ -524,7 +527,7 @@ RECOVERY_HINTS = {
     "new one and look at the screenshot before typing. Only if the task is to change this very document, type again: "
     "the user is asked first.",
     "hidden_window": "a window that is not in the screenshot (the Freefall bar or a password manager) covers that "
-    "spot or has the keyboard. Nothing was sent. Reach it another way, or ask the user with say to move that window.",
+    "spot or has the keyboard, and did not move away. Nothing was sent. Reach it another way, or ask the user with say to move that window.",
 }
 # In Drive only refusals that sent no click and no key.
 DRIVE_RECOVERIES = frozenset(

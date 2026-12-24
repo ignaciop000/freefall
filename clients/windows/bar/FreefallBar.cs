@@ -121,7 +121,7 @@ class Worker
     // The task goes through stdin.
     public const string Arguments = "--ui --seconds 600 --mode drive";
 
-    public void Start(string task, Dispatcher ui)
+    public void Start(string task, List<Dictionary<string, object>> earlier, Dispatcher ui)
     {
         p.StartInfo = new ProcessStartInfo(Client, Arguments) {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
@@ -129,7 +129,7 @@ class Worker
         p.Start();
         // It waits for its task, so nothing has started that the job would miss.
         if (!Win32.AssignProcessToJobObject(job, p.Handle)) { p.Kill(); throw new System.ComponentModel.Win32Exception(); }
-        Send(new Dictionary<string, object> { { "task", task }, { "at", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) } });
+        Send(new Dictionary<string, object> { { "task", task }, { "at", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) }, { "earlier", earlier } });
         p.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e) { if (!string.IsNullOrEmpty(e.Data)) Post(ui, new Dictionary<string, object> { { "ev", "log" }, { "text", e.Data } }); };
         p.BeginErrorReadLine();
         new Thread(delegate()
@@ -295,12 +295,12 @@ class Drop
 
 public class Bar : Application
 {
-    const string Hint = "Ask Freefall to do something";
+    const string Hint = "Ask Freefall to do something", ReplyHint = "Reply to Freefall";
 
     Window win;
     TextBox task;
     TextBlock hint, step, askWhat, askWhy, askSecs, result;
-    Button go, mic, stop, yes, no, hide;
+    Button go, mic, stop, yes, no, hide, fresh;
     FrameworkElement idleRow, runRow, askPanel, resultPanel;
     Forms.NotifyIcon tray;
     readonly DispatcherTimer tick = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
@@ -310,8 +310,15 @@ public class Bar : Application
     string askId, lastLog = "";
     bool refused; // you said no to a step, which ends the task
     readonly List<string> said = new List<string>();
+    // What you asked and how it ended, so that you can answer a question. Only
+    // in memory, for half an hour; every task gets a client and a brain of its own.
+    class Earlier { public string Request, Result; public DateTime At; }
+    readonly List<Earlier> earlier = new List<Earlier>();
+    string asked; // the running task
+    bool question; // it ended with a question to you
+    Point? home; // where you had the bar before it made room for a click
     DateTime askSince, askEnds = DateTime.MaxValue, began, killAt = DateTime.MaxValue;
-    static int showMe;
+    static int showMe, makeRoom;
     const int NoActivate = 0x08000000; // WS_EX_NOACTIVATE
 
     bool Running { get { return run != null; } }
@@ -335,7 +342,7 @@ public class Bar : Application
         win = (Window)XamlReader.Parse(Xaml);
         task = Get<TextBox>("Task"); hint = Get<TextBlock>("Hint"); step = Get<TextBlock>("Step");
         askWhat = Get<TextBlock>("AskWhat"); askWhy = Get<TextBlock>("AskWhy"); askSecs = Get<TextBlock>("AskSecs"); result = Get<TextBlock>("Result");
-        go = Get<Button>("Go"); mic = Get<Button>("Mic"); stop = Get<Button>("Stop"); yes = Get<Button>("Yes"); no = Get<Button>("No"); hide = Get<Button>("Hide");
+        go = Get<Button>("Go"); mic = Get<Button>("Mic"); stop = Get<Button>("Stop"); yes = Get<Button>("Yes"); no = Get<Button>("No"); hide = Get<Button>("Hide"); fresh = Get<Button>("Fresh");
         idleRow = Get<FrameworkElement>("IdleRow"); runRow = Get<FrameworkElement>("RunRow"); askPanel = Get<FrameworkElement>("AskPanel"); resultPanel = Get<FrameworkElement>("ResultPanel");
         hint.Text = Hint;
 
@@ -345,19 +352,22 @@ public class Bar : Application
             Win32.RegisterHotKey(hwnd, 1, 0x1 | 0x2 | 0x4000, 0x46); // Ctrl+Alt+F
             HwndSource.FromHwnd(hwnd).AddHook(delegate(IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled)
             {
-                if (msg == showMe || msg == 0x0312) { handled = true; if (msg == 0x0312 && win.IsActive && !Running) HideBar(); else ShowBar(); }
+                if (msg == makeRoom && makeRoom != 0) { handled = true; MakeRoom(w.ToInt64(), l.ToInt64()); }
+                else if (msg == showMe || msg == 0x0312) { handled = true; if (msg == 0x0312 && win.IsActive && !Running) HideBar(); else ShowBar(); }
                 return IntPtr.Zero;
             });
         };
         win.Closing += delegate(object s, System.ComponentModel.CancelEventArgs e) { e.Cancel = true; if (Running) StopRun(); else HideBar(); };
         win.PreviewKeyDown += Keys;
-        Get<FrameworkElement>("Edge").MouseLeftButtonDown += delegate { if (!FromFreefall()) win.DragMove(); };
-        task.TextChanged += delegate { Show(hint, task.Text.Length == 0); Show(resultPanel, false); go.IsEnabled = task.Text.Trim().Length > 0; };
+        Get<FrameworkElement>("Edge").MouseLeftButtonDown += delegate { if (!FromFreefall()) { home = null; win.DragMove(); } };
+        win.SizeChanged += delegate { KeepOnScreen(); };
+        task.TextChanged += delegate { Show(hint, task.Text.Length == 0); if (!question) Show(resultPanel, false); go.IsEnabled = task.Text.Trim().Length > 0; };
         go.Click += delegate { if (!FromFreefall()) Begin(); };
         // Stop takes the place of Start, so a double click on Start must not stop.
         stop.Click += delegate { if (!FromFreefall() && (DateTime.Now - began).TotalSeconds > 0.6) StopRun(); };
         mic.Click += delegate { if (!FromFreefall()) Speak(); };
         hide.Click += delegate { if (!FromFreefall()) HideBar(); }; // a task goes on, and shows the bar again when it needs you
+        fresh.Click += delegate { if (!FromFreefall()) StartOver(); };
         yes.Click += delegate { Reply(true); };
         no.Click += delegate { Reply(false); };
         tick.Tick += delegate { Tick(); };
@@ -379,6 +389,39 @@ public class Bar : Application
         win.Show();
         if (first) { var a = SystemParameters.WorkArea; win.Left = a.Left + (a.Width - win.Width) / 2; win.Top = a.Top + 8; }
         if (!Running) { win.Activate(); task.Focus(); task.SelectAll(); }
+    }
+
+    // Freefall is about to click where the bar is. The planner cannot see the
+    // bar, so it would only find that the click does nothing. x and y in pixels.
+    void MakeRoom(double x, double y)
+    {
+        if (!Running || !win.IsVisible) return;
+        double scale = Win32.Scale(win);
+        var point = new Point(x / scale, y / scale);
+        if (!new Rect(win.Left, win.Top, win.ActualWidth, win.ActualHeight).Contains(point)) return;
+        var a = SystemParameters.WorkArea;
+        foreach (double top in new[] { a.Bottom - win.ActualHeight - 8, a.Top + 8 })
+        {
+            if (new Rect(win.Left, top, win.ActualWidth, win.ActualHeight).Contains(point)) continue;
+            if (home == null) home = new Point(win.Left, win.Top);
+            win.Top = top;
+            return;
+        }
+    }
+
+    // A question or a long answer opens downwards.
+    void KeepOnScreen()
+    {
+        var a = SystemParameters.WorkArea;
+        if (home != null && win.Top + win.ActualHeight > a.Bottom) win.Top = Math.Max(a.Top, a.Bottom - win.ActualHeight);
+    }
+
+    void StartOver()
+    {
+        earlier.Clear(); question = false;
+        hint.Text = Hint; task.Text = "";
+        Show(resultPanel, false);
+        task.Focus();
     }
 
     // Back after it was hidden, without taking the focus from your window.
@@ -411,6 +454,10 @@ public class Bar : Application
         string text = task.Text.Trim();
         if (Running || text.Length == 0) return;
         if (!File.Exists(Worker.Client)) { Finish(false, "The Freefall client is missing: " + Worker.Client); return; }
+        earlier.RemoveAll(delegate(Earlier t) { return DateTime.Now - t.At > TimeSpan.FromMinutes(30); });
+        var before = new List<Dictionary<string, object>>();
+        foreach (var t in earlier) before.Add(new Dictionary<string, object> { { "request", t.Request }, { "result", t.Result } });
+        asked = text; question = false;
         said.Clear(); lastLog = ""; askId = null; refused = false; killAt = DateTime.MaxValue; began = DateTime.Now;
         step.Text = "Starting"; stop.IsEnabled = true;
         Show(idleRow, false); Show(resultPanel, false); CloseAsk(); Show(runRow, true);
@@ -423,7 +470,7 @@ public class Bar : Application
         worker.Message += delegate(Dictionary<string, object> m) { if (run == worker) Handle(m); };
         worker.Exited += delegate { if (run == worker) Finish(false, lastLog.Length > 0 ? lastLog : "Freefall ended without saying why."); };
         tick.Start();
-        try { worker.Start(text, Dispatcher); }
+        try { worker.Start(text, before, Dispatcher); }
         catch (Exception e) { Finish(false, "Freefall could not start: " + e.Message); }
     }
 
@@ -498,6 +545,7 @@ public class Bar : Application
 
     void Finish(bool ok, string text)
     {
+        bool ran = run != null;
         tick.Stop();
         if (run != null) { run.Kill(); run = null; }
         if (drop != null) drop.Done(ok);
@@ -509,6 +557,16 @@ public class Bar : Application
         if (!ok) lines.Add(refused ? "Stopped: you said no." : text);
         lines.AddRange(said);
         if (lines.Count == 0) lines.Add("Done.");
+        if (home != null) { win.Left = home.Value.X; win.Top = home.Value.Y; home = null; }
+        if (ran)
+        {
+            string all = string.Join(" ", lines);
+            earlier.Add(new Earlier { Request = asked, Result = all.Length > 600 ? all.Substring(0, 600) : all, At = DateTime.Now });
+            if (earlier.Count > 6) earlier.RemoveAt(0);
+            question = ok && all.Contains("?");
+        }
+        hint.Text = question ? ReplyHint : Hint;
+        Show(fresh, earlier.Count > 0);
         if (ok) task.Text = ""; // after a failure it stays, to try again
         result.Text = string.Join("\n", lines);
         Show(runRow, false); CloseAsk(); Show(idleRow, true); Show(resultPanel, true);
@@ -537,6 +595,7 @@ public class Bar : Application
     static int Main()
     {
         showMe = Win32.RegisterWindowMessage("FreefallBarShow");
+        makeRoom = Win32.RegisterWindowMessage("FreefallBarMakeRoom"); // win/probe.rs
         bool first;
         using (new Mutex(true, "FreefallBarWindow", out first))
         {
@@ -605,7 +664,8 @@ public class Bar : Application
         <StackPanel DockPanel.Dock='Right' Orientation='Horizontal'><Button x:Name='No' Style='{StaticResource Plain}' Content='No' MinWidth='76' Margin='0,0,8,0' Focusable='False'/><Button x:Name='Yes' Style='{StaticResource Main}' MinWidth='100' Focusable='False'/></StackPanel>
         <TextBlock x:Name='AskSecs' Foreground='{DynamicResource Muted}' VerticalAlignment='Center'/></DockPanel></StackPanel></Border>
     <Border x:Name='ResultPanel' Visibility='Collapsed' Margin='0,7,0,0' CornerRadius='16' Padding='14,9' " + Panel + @">
-      <ScrollViewer MaxHeight='260' VerticalScrollBarVisibility='Auto'><TextBlock x:Name='Result' TextWrapping='Wrap'/></ScrollViewer></Border>
+      <StackPanel><ScrollViewer MaxHeight='260' VerticalScrollBarVisibility='Auto'><TextBlock x:Name='Result' TextWrapping='Wrap'/></ScrollViewer>
+      <Button x:Name='Fresh' Style='{StaticResource Plain}' Content='Start over' FontSize='12' Padding='10,3' Margin='0,8,0,0' HorizontalAlignment='Right' ToolTip='Forget what was asked before'/></StackPanel></Border>
   </StackPanel>
 </Window>";
 }

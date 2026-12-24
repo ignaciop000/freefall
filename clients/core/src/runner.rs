@@ -264,6 +264,7 @@ pub fn run_with_ui(
         }
         cfg.drive_consent = true;
         cfg.only_sensitive = true;
+        cfg.earlier = ui.map(|ui| ui.earlier.clone()).unwrap_or_default();
         output("drive: accepted".into());
     }
     cfg.hide_password_managers = !a.show_password_managers;

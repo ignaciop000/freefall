@@ -16,7 +16,8 @@
 //! the whole text, because the user has to see what they say yes to.
 //!
 //! With `"at"` (the local time) in the task line the run is also written to a
-//! file, see `record`.
+//! file, see `record`. `"earlier"` in it lists what the user asked before and how
+//! it ended (`request`, `result`), so that the task can be a reply.
 
 use std::cell::{Cell, RefCell};
 use std::io::{BufRead, Write};
@@ -26,7 +27,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use serde_json::{Value, json};
 
 use crate::consent;
-use crate::protocol::{BrainEvent, ConfirmRequest};
+use crate::protocol::{BrainEvent, ConfirmRequest, EarlierTask};
 use crate::record::{self, Record};
 use crate::session::Client;
 use crate::transport::Transport;
@@ -66,6 +67,24 @@ pub fn parse_task(line: &str) -> Result<String, String> {
     }
 }
 
+/// The newest earlier tasks in the task line, cut to what the protocol takes.
+fn earlier_tasks(line: &str) -> Vec<EarlierTask> {
+    let v: Value = serde_json::from_str(line).unwrap_or_default();
+    let cut = |v: &Value| v.as_str().unwrap_or_default().chars().take(600).collect::<String>();
+    let mut tasks: Vec<EarlierTask> = v["earlier"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|t| EarlierTask {
+            request: cut(&t["request"]),
+            result: cut(&t["result"]),
+        })
+        .filter(|t| !t.request.is_empty())
+        .collect();
+    tasks.drain(..tasks.len().saturating_sub(6));
+    tasks
+}
+
 /// The local time in the task line: the bar wants a record of this task.
 fn task_time(line: &str) -> Option<String> {
     let v: Value = serde_json::from_str(line).ok()?;
@@ -96,23 +115,27 @@ pub struct Ui {
     /// The brain's latest error message.
     error: RefCell<Option<String>>,
     record: Option<Record>,
+    /// What the user asked before, oldest first.
+    pub earlier: Vec<EarlierTask>,
     /// The title of the window in front, for the record.
     front: fn() -> Option<String>,
 }
 
 impl Ui {
     pub fn new(out: Box<dyn Write>, replies: Receiver<Reply>) -> Rc<Self> {
-        Self::recorded(out, replies, None, || None)
+        Self::recorded(out, replies, None, Vec::new(), || None)
     }
 
     fn recorded(
         out: Box<dyn Write>,
         replies: Receiver<Reply>,
         record: Option<Record>,
+        earlier: Vec<EarlierTask>,
         front: fn() -> Option<String>,
     ) -> Rc<Self> {
         Rc::new(Ui {
             record,
+            earlier,
             front,
             out: RefCell::new(out),
             replies,
@@ -136,6 +159,10 @@ impl Ui {
             .map_err(|e| e.to_string())?;
         let task = parse_task(&first)?;
         let record = task_time(&first).and_then(|at| Record::start(&record::default_dir()?, &at, &task));
+        let earlier = earlier_tasks(&first);
+        if let (Some(record), false) = (&record, earlier.is_empty()) {
+            record.write(json!({"ev": "earlier", "tasks": earlier}));
+        }
         let (send, replies) = channel();
         std::thread::spawn(move || {
             for line in std::io::stdin().lock().lines() {
@@ -148,7 +175,10 @@ impl Ui {
             }
             let _ = send.send(Reply::Stop); // the window is gone
         });
-        Ok((Ui::recorded(Box::new(std::io::stdout()), replies, record, front), task))
+        Ok((
+            Ui::recorded(Box::new(std::io::stdout()), replies, record, earlier, front),
+            task,
+        ))
     }
 
     /// Whether the window asked to stop (or is gone).
@@ -376,6 +406,23 @@ mod tests {
         );
         for bad in ["", "hola", "{}", r#"{"task":"  "}"#, r#"{"task":3}"#] {
             assert!(parse_task(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_task_line_brings_what_was_asked_before() {
+        let row = |i: usize| json!({"request": format!("r{i}"), "result": "é".repeat(700)});
+        let line = json!({"task": "sí", "earlier": (0..8).map(row).collect::<Vec<_>>()}).to_string();
+        let got = earlier_tasks(&line);
+        assert_eq!(got.len(), 6);
+        assert_eq!((got[0].request.as_str(), got[5].request.as_str()), ("r2", "r7"));
+        assert_eq!(got[0].result.chars().count(), 600);
+        for none in [
+            r#"{"task":"x"}"#,
+            r#"{"task":"x","earlier":7}"#,
+            r#"{"task":"x","earlier":[{"result":"y"}]}"#,
+        ] {
+            assert!(earlier_tasks(none).is_empty(), "{none}");
         }
     }
 

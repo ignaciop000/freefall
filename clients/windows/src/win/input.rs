@@ -294,6 +294,16 @@ impl WinInput {
             keys::require_on_target(events, cursor, &on_target, owned_by(front, target))?;
         } else {
             // Whole screen: never where the screenshots show nothing.
+            let seen = |x: f64, y: f64| {
+                let h = window_at(x, y);
+                if !probe::unseen(h) {
+                    return true;
+                }
+                probe::make_room(h, x, y);
+                !probe::unseen(window_at(x, y))
+            };
+            // Twice: making room for the end of a drag may cover its start.
+            let _ = keys::require_on_target(events, cursor, &seen, true);
             let seen = |x: f64, y: f64| !probe::unseen(window_at(x, y));
             keys::require_on_target(events, cursor, &seen, !probe::unseen(front)).map_err(|_| keys::HIDDEN_WINDOW)?;
         }

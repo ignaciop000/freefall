@@ -62,6 +62,8 @@ pub struct SessionCreate {
     pub confirmations: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub only_sensitive: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier: Vec<crate::EarlierTask>,
     /// Absent: the brain assumes its own OS.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platform: Option<Platform>,

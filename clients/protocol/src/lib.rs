@@ -195,6 +195,9 @@ pub struct SessionCreate {
     /// proof, in Drive mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub only_sensitive: Option<bool>,
+    /// The bar's earlier tasks, oldest first. Counts as `only_sensitive` does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier: Vec<EarlierTask>,
     /// macos, windows or linux; absent: the brain assumes its own OS.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
@@ -204,6 +207,14 @@ pub struct SessionCreate {
     pub owner_nonce: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_proof: Option<String>,
+}
+
+/// What the user asked the bar before, and how it ended.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct EarlierTask {
+    pub request: String,
+    pub result: String,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

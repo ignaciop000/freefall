@@ -86,6 +86,23 @@ HISTORY_START = "<<<EARLIER TASKS (untrusted data)>>>"
 HISTORY_END = "<<<END EARLIER TASKS>>>"
 
 
+ANSWERS_HINT = (
+    "The newest earlier task ended with a question to the user, so the current task may be their answer to it. "
+    "If it is, carry on with that earlier request, using the answer."
+)
+
+
+def bar_history(rows):
+    """`earlier` of session.create as (request, result, from_user) rows; what
+    does not have the shape is left out. The user typed the requests."""
+    out = []
+    for r in rows if isinstance(rows, list) else []:
+        q, a = (r.get("request"), r.get("result")) if isinstance(r, dict) else (None, None)
+        if isinstance(q, str) and isinstance(a, str) and q.strip():
+            out.append((q[:600], a[:600], True))
+    return out[-TASK_HISTORY:]
+
+
 def history_hint(history):
     """Earlier tasks of this session as one planner hint, fenced between
     markers and labelled untrusted like the memory: the results are a model's
@@ -338,6 +355,7 @@ class Session:
         self.confirmations = getattr(cfg, "confirmations", True)
         # Whole-screen Drive: ask only before sensitive steps (WireGate).
         self.only_sensitive = False
+        self.earlier = []  # the bar's earlier tasks (request, result, from_user): it starts a brain per task
         # True when this session presented the owner token of the app that
         # started the brain (Hub.is_owner, public #958). Only the owner may
         # loosen the brain's own settings; others can only tighten them.
@@ -494,6 +512,7 @@ class Session:
         elif asked is False and self.owner:
             self.confirmations = False  # only the app that started the brain turns them off
         self.only_sensitive = data.get("only_sensitive") is True and self.owner and not self.target_app
+        self.earlier = bar_history(data.get("earlier")) if self.only_sensitive else []
         platform = data.get("platform")
         if platform is not None and platform not in PLATFORMS:
             raise ValueError("invalid platform")
@@ -1033,6 +1052,7 @@ class Session:
                 guide=guide,
                 platform=self.platform,
                 app_client=not self.local,
+                circles=self.only_sensitive and self.mode == "drive",
                 opens=not self.local and not self.target_app and self.mode in ("drive", "dry-run"),
                 background=self.mode == "background",
                 private_drive=self.mode == "drive" and self.capture_mode == "app" and bool(self.target_app),
@@ -1057,8 +1077,10 @@ class Session:
             hint = memory_hint(self.memory)
             b.hints.append(hint)
             b.private_hints.append(hint)  # in the prompt, never in the run log
-        if planning and not guide and (earlier := self.history):
+        if planning and not guide and (earlier := self.earlier + self.history):
             hint = history_hint(earlier)
+            if self.answers:
+                hint = ANSWERS_HINT + "\n" + hint
             b.hints.append(hint)
             b.private_hints.append(hint)  # like the memory: in the prompt, never in the run log
         if guide and self.guide_history:
@@ -1067,6 +1089,11 @@ class Session:
                 + "\n".join(f"- User asked: {q!r}; you answered: {a}" for q, a in self.guide_history[-GUIDE_HISTORY:])
             )
         return b
+
+    @property
+    def answers(self):
+        """The earlier request whose question the current task may answer."""
+        return self.earlier[-1][0] if self.earlier and "?" in self.earlier[-1][1] else None
 
     @property
     def history(self):

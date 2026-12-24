@@ -66,7 +66,7 @@ from ..tasks import TaskStore
 from ..telemetry import Telemetry
 from ..typed_text import remember as remember_typed
 from ..typed_text import scrub as scrub_typed
-from . import sent_images
+from . import circles, sent_images
 from ..types import Frame
 from ..platforms import resolve_platform
 from .prompt import build_context, system_prompt
@@ -280,6 +280,8 @@ class BrainConfig:
     app_client: bool = False
     # The Windows client on the whole screen: it runs `open` too.
     opens: bool = False
+    # Tell a planner that goes round between the same screens, then end the task (circles.py).
+    circles: bool = False
     # Background mode: input goes to one app's pid, so global shortcuts
     # (Spotlight, Start, the app switcher) never reach the system. They are
     # refused here with feedback, and the rest of that turn is skipped: its
@@ -728,6 +730,9 @@ class Brain:
         self._turn_actions: list[str] = []
         self._prev_actions: list[str] = []
         self._repeat_streak = 0
+        self._circles = circles.Circles()
+        self._planned_on: Frame | None = None  # the newest frame of the turn's request
+        self._last_word = False  # in circles too long: the next reply ends the task
         self._refused_streak = 0  # turns in a row that ran nothing because every line was refused
         # Repeated-inspect guard: the last inspected box, a thumbnail of what
         # it showed, and how many times in a row it came back unchanged.
@@ -2100,7 +2105,7 @@ class Brain:
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
         frames = self.ring.latest(self.cfg.frames_per_turn)
-        frame = frames[-1]
+        frame = self._planned_on = frames[-1]
         self.draw_budget.new_turn()
         # The element table read for this frame (the client sends it just
         # after the frame); none when the client sends no tables or its newest
@@ -3039,6 +3044,7 @@ class Brain:
             # Lines planned in an earlier turn that never ran (a stop, a
             # refusal) leave their focus behind: an id can be reused.
             self._focus_at.clear()
+            said_before = len(self.said)
             changes0 = getattr(self.ring, "changes", None)
             self._model_failed = False
             self._turn_commands = 0
@@ -3119,6 +3125,15 @@ class Brain:
             result.commands += n
             if self.killswitch.stopped:  # also when a line stopped it after the stream ended
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
+                break
+            if self._last_word:
+                word = " ".join(self.said[said_before:]) or self._done_summary
+                self._log("circles_end", turn=turn, said=word)
+                if word:
+                    result.status, result.summary = "asked", word
+                else:
+                    result.status = "stuck"
+                    result.error = "went back and forth between the same screens without getting further"
                 break
             if self.cfg.guide and self._showed and (self._done_summary is not None or not self._inspected):
                 # Answered (or nothing more to look at): the user acts next.
@@ -3235,6 +3250,12 @@ class Brain:
             await self._settle()
             if self._after_repeat(changes0, result):
                 break
+            if self.cfg.circles:
+                told = self._circles.turn(self._planned_on, self._turn_actions)
+                if told:
+                    self._last_word = told is circles.LAST_WORD
+                    self.feedback.append(told)
+                    self._log("circles", turn=turn, last=self._last_word)
         if self.interrupted.is_set():
             # The loop ended with an interrupt still pending: no turn was left to
             # plan again. A takeover ends the run as the user stopping it; saying

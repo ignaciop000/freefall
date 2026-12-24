@@ -5,7 +5,7 @@
 use std::ffi::c_void;
 
 use freefall_client_core::privacy::{ProcessProbe, WindowInfo};
-use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, RECT, WAIT_TIMEOUT};
+use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, RECT, WAIT_TIMEOUT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows::Win32::System::Threading::{
@@ -15,9 +15,10 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GA_ROOT, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetForegroundWindow,
     GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-    IsWindowVisible, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    IsWindowVisible, RegisterWindowMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WS_EX_APPWINDOW, WS_EX_LAYERED,
+    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
-use windows::core::{BOOL, PWSTR};
+use windows::core::{BOOL, PWSTR, w};
 
 use crate::winlist::{self, RawWindow};
 
@@ -257,6 +258,24 @@ pub fn unseen(h: HWND) -> bool {
         return true;
     }
     !winlist::password_manager_rects(&[raw_window(root)], &image_path, &title).is_empty()
+}
+
+/// Ask the Freefall bar to leave this point of the screen, and wait until it
+/// has. Only the bar knows the message; it moves itself and nothing else.
+pub fn make_room(h: HWND, x: f64, y: f64) {
+    // SAFETY: plain queries and one message with plain values; a window that hangs is given up on.
+    unsafe {
+        let root = GetAncestor(h, GA_ROOT);
+        let mut affinity = 0u32;
+        if GetWindowDisplayAffinity(root, &mut affinity).is_err() || affinity == 0 {
+            return;
+        }
+        let msg = RegisterWindowMessageW(w!("FreefallBarMakeRoom"));
+        if msg != 0 {
+            let (x, y) = (WPARAM(x.floor() as isize as usize), LPARAM(y.floor() as isize));
+            let _ = SendMessageTimeoutW(root, msg, x, y, SMTO_ABORTIFHUNG, 500, None);
+        }
+    }
 }
 
 /// The real process probe for the frame guard.
