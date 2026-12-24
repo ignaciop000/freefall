@@ -99,12 +99,20 @@ pub fn main() -> i32 {
     runner::exit_code(result)
 }
 
+/// The title of the window in front, for the record of a task.
+fn front_title() -> Option<String> {
+    #[cfg(windows)]
+    return win::probe::front_title();
+    #[cfg(not(windows))]
+    None
+}
+
 /// Started by the bar: JSON lines instead of a terminal, the task on stdin
 /// (`freefall_client_core::ui`).
 const UI_FLAG: &str = "--ui";
 
 fn main_ui(mut a: Args) -> i32 {
-    let (ui, task) = match Ui::stdio() {
+    let (ui, task) = match Ui::stdio(front_title) {
         Ok(started) => started,
         Err(e) => {
             eprintln!("{e}");

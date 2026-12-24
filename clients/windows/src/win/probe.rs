@@ -13,9 +13,9 @@ use windows::Win32::System::Threading::{
     QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GA_ROOT, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetWindowDisplayAffinity,
-    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-    WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    EnumChildWindows, EnumWindows, GA_ROOT, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetForegroundWindow,
+    GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+    IsWindowVisible, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -221,6 +221,21 @@ fn raw_window(h: HWND) -> RawWindow {
 /// Visible top-level windows with their app instance, topmost first.
 pub fn windows() -> Vec<(isize, WindowInfo)> {
     winlist::window_infos(&raw_windows(), &start_time)
+}
+
+/// The title of the window in front. A window the planner cannot see (a
+/// password manager) keeps its title to itself.
+pub fn front_title() -> Option<String> {
+    // SAFETY: a plain query; no window in front is a null handle.
+    let h = unsafe { GetForegroundWindow() };
+    if h.is_invalid() {
+        return None;
+    }
+    Some(if unseen(h) {
+        "(hidden)".into()
+    } else {
+        title(h.0 as isize)
+    })
 }
 
 /// On-screen password manager windows, `[x, y, w, h]` (winlist::password_manager_rects).

@@ -14,6 +14,9 @@
 //!
 //! Typed text is written as its length in `step` lines. An `ask` line carries
 //! the whole text, because the user has to see what they say yes to.
+//!
+//! With `"at"` (the local time) in the task line the run is also written to a
+//! file, see `record`.
 
 use std::cell::{Cell, RefCell};
 use std::io::{BufRead, Write};
@@ -24,6 +27,7 @@ use serde_json::{Value, json};
 
 use crate::consent;
 use crate::protocol::{BrainEvent, ConfirmRequest};
+use crate::record::{self, Record};
 use crate::session::Client;
 use crate::transport::Transport;
 use crate::typed::without_typed_text;
@@ -62,6 +66,12 @@ pub fn parse_task(line: &str) -> Result<String, String> {
     }
 }
 
+/// The local time in the task line: the bar wants a record of this task.
+fn task_time(line: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(line).ok()?;
+    v["at"].as_str().map(String::from)
+}
+
 /// How the task ended, in the model's words: the text of a `done` line.
 fn done_text(line: &str) -> Option<&str> {
     let text = line.trim().strip_prefix("done ")?.trim();
@@ -85,11 +95,25 @@ pub struct Ui {
     problem: RefCell<Option<String>>,
     /// The brain's latest error message.
     error: RefCell<Option<String>>,
+    record: Option<Record>,
+    /// The title of the window in front, for the record.
+    front: fn() -> Option<String>,
 }
 
 impl Ui {
     pub fn new(out: Box<dyn Write>, replies: Receiver<Reply>) -> Rc<Self> {
+        Self::recorded(out, replies, None, || None)
+    }
+
+    fn recorded(
+        out: Box<dyn Write>,
+        replies: Receiver<Reply>,
+        record: Option<Record>,
+        front: fn() -> Option<String>,
+    ) -> Rc<Self> {
         Rc::new(Ui {
+            record,
+            front,
             out: RefCell::new(out),
             replies,
             stopped: Cell::new(false),
@@ -104,13 +128,14 @@ impl Ui {
     }
 
     /// Reads the task from stdin, then answers on a thread of its own.
-    pub fn stdio() -> Result<(Rc<Self>, String), String> {
+    pub fn stdio(front: fn() -> Option<String>) -> Result<(Rc<Self>, String), String> {
         let mut first = String::new();
         std::io::stdin()
             .lock()
             .read_line(&mut first)
             .map_err(|e| e.to_string())?;
         let task = parse_task(&first)?;
+        let record = task_time(&first).and_then(|at| Record::start(&record::default_dir()?, &at, &task));
         let (send, replies) = channel();
         std::thread::spawn(move || {
             for line in std::io::stdin().lock().lines() {
@@ -123,7 +148,7 @@ impl Ui {
             }
             let _ = send.send(Reply::Stop); // the window is gone
         });
-        Ok((Ui::new(Box::new(std::io::stdout()), replies), task))
+        Ok((Ui::recorded(Box::new(std::io::stdout()), replies, record, front), task))
     }
 
     /// Whether the window asked to stop (or is gone).
@@ -131,7 +156,14 @@ impl Ui {
         self.stopped.get()
     }
 
+    fn note(&self, event: Value) {
+        if let Some(record) = &self.record {
+            record.write(event);
+        }
+    }
+
     fn emit(&self, message: Value) {
+        self.note(message.clone());
         // A window that is gone shows up as the end of the input, a stop.
         let mut out = self.out.borrow_mut();
         let _ = writeln!(out, "{message}");
@@ -185,7 +217,10 @@ impl Ui {
         self.ask(wanted, kind, text, None);
         let answer = loop {
             match self.replies.recv() {
-                Ok(Reply::Answer { id, yes }) if id == wanted => break yes,
+                Ok(Reply::Answer { id, yes }) if id == wanted => {
+                    self.note(json!({"ev": "answer", "id": id, "yes": yes}));
+                    break yes;
+                }
                 Ok(Reply::Answer { .. }) => {}
                 Ok(Reply::Stop) | Err(_) => {
                     self.stopped.set(true);
@@ -200,11 +235,18 @@ impl Ui {
     /// Between two brain messages: hand the window's answers to the session
     /// and show what is new.
     pub fn sync<T: Transport>(&self, c: &mut Client<T>, event: Option<&BrainEvent>) -> Result<(), String> {
+        if let (Some(record), Some(title)) = (&self.record, (self.front)()) {
+            record.window(&title);
+        }
         loop {
             match self.replies.try_recv() {
-                Ok(Reply::Answer { id, yes }) => c.answer(&id, yes)?,
+                Ok(Reply::Answer { id, yes }) => {
+                    self.note(json!({"ev": "answer", "id": id, "yes": yes}));
+                    c.answer(&id, yes)?
+                }
                 Ok(Reply::Stop) | Err(TryRecvError::Disconnected) => {
                     if !self.stopped.replace(true) {
+                        self.note(json!({"ev": "stop", "text": "the user pressed Stop, or the bar is gone"}));
                         c.stop()?;
                     }
                     break;
@@ -219,22 +261,32 @@ impl Ui {
         match event {
             Some(BrainEvent::Commands(batch)) => {
                 let redacted = |cmd: &crate::protocol::WireCommand| (cmd.cmd_id.clone(), without_typed_text(&cmd.line));
-                *self.lines.borrow_mut() = batch.cmds.iter().map(redacted).collect();
+                let lines: Vec<(String, String)> = batch.cmds.iter().map(redacted).collect();
+                // All of them, also those the window does not show (inspect, wait, note).
+                for (_, line) in &lines {
+                    self.note(json!({"ev": "command", "text": line}));
+                }
+                *self.lines.borrow_mut() = lines;
             }
             Some(BrainEvent::Safety(s)) if s.outcome.as_deref() == Some("block") => {
                 let reason = without_typed_text(s.reason.as_deref().unwrap_or("no reason given"));
+                self.note(json!({"ev": "refused", "text": reason}));
                 *self.problem.borrow_mut() = Some(format!("Freefall refused a step: {reason}"));
             }
-            Some(BrainEvent::Error(e)) => *self.error.borrow_mut() = Some(without_typed_text(&e.message)),
+            Some(BrainEvent::Error(e)) => {
+                self.note(json!({"ev": "error", "text": e.message}));
+                *self.error.borrow_mut() = Some(without_typed_text(&e.message));
+            }
             _ => {}
         }
         for r in &c.results[self.results.replace(c.results.len())..] {
-            let Some(error) = &r.error else { continue };
             let lines = self.lines.borrow();
             let line = lines
                 .iter()
                 .find(|(id, _)| *id == r.cmd_id)
                 .map_or("a step", |(_, l)| l);
+            self.note(json!({"ev": "result", "text": line, "ok": r.ok, "error": r.error}));
+            let Some(error) = &r.error else { continue };
             *self.problem.borrow_mut() = Some(format!("{line} did not work: {error}"));
         }
         if let Some(BrainEvent::Commands(batch)) = event {

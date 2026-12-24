@@ -118,6 +118,13 @@ The round button at its corner hides it; a running task goes on. The bar comes
 back, without taking the focus, when the task asks something or ends, and with
 Ctrl+Alt+F or its icon by the clock. `bar/Freefall.ico` is the macOS app's icon.
 
+Each task leaves a record in `~/.freefall/bar-tasks/`, one file named by its date
+and time (its icon by the clock, "Task records", opens the folder): the request,
+every line the planner sent and how it went, the questions and your answers, what
+Freefall said, and the titles of the windows that came to the front. Text it
+typed is kept as its length only, and no screenshot is kept. It stays on this
+computer; the newest 200 are kept.
+
 An orange drop flies to where each step lands. It only draws. Clicks pass through it, screenshots
 leave it out, and it goes a moment after the task ends.
 

@@ -129,7 +129,7 @@ class Worker
         p.Start();
         // It waits for its task, so nothing has started that the job would miss.
         if (!Win32.AssignProcessToJobObject(job, p.Handle)) { p.Kill(); throw new System.ComponentModel.Win32Exception(); }
-        Send(new Dictionary<string, object> { { "task", task } });
+        Send(new Dictionary<string, object> { { "task", task }, { "at", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) } });
         p.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e) { if (!string.IsNullOrEmpty(e.Data)) Post(ui, new Dictionary<string, object> { { "ev", "log" }, { "text", e.Data } }); };
         p.BeginErrorReadLine();
         new Thread(delegate()
@@ -522,7 +522,15 @@ public class Bar : Application
         tray.MouseClick += delegate(object s, Forms.MouseEventArgs e) { if (e.Button == Forms.MouseButtons.Left) ShowBar(); };
         tray.ContextMenu = new Forms.ContextMenu();
         tray.ContextMenu.MenuItems.Add("Open", delegate { ShowBar(); });
+        tray.ContextMenu.MenuItems.Add("Task records", delegate { OpenRecords(); });
         tray.ContextMenu.MenuItems.Add("Quit", delegate { if (run != null) run.Kill(); tray.Visible = false; Shutdown(); });
+    }
+
+    // One file per task, written by the client (core/src/record.rs).
+    static void OpenRecords()
+    {
+        string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".freefall", "bar-tasks");
+        try { Directory.CreateDirectory(dir); Process.Start("explorer.exe", "\"" + dir + "\""); } catch (Exception) { }
     }
 
     [STAThread]

@@ -178,7 +178,7 @@ pub fn drive(path: Option<PathBuf>, ask: impl FnOnce() -> bool) -> bool {
     yes
 }
 
-fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     if dir.is_dir() {
         return Ok(());
     }
