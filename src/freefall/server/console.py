@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import re
 
+from ..brain.sent_images import command_lines
+
 CHANGES = "it is not known to only read"
 SECRETS = "it may show a password or a key"
 UNKNOWN = "Freefall did not type all of that line"
@@ -69,7 +71,7 @@ _ONLY = {
     "tree": r"-[adfLhDpug]+|\d+|[\w./][\w./-]*",
     "file": r"-[bikLz]+|[\w./*][\w./*-]*",
     "diff": r"-[urNqyBbwi]+|[\w./][\w./-]*",
-    "printf": r"(?!-).*",
+    "printf": r"(?s)(?!-).*",
     "type": r"(?!-[^afptP]).*",
 }
 _JOURNAL = re.compile(
@@ -77,6 +79,9 @@ _JOURNAL = re.compile(
     r"identifier|system|user|list-boots|disk-usage|quiet|utc|no-hostname)(=.*)?|(?!-).*"
 )
 _FIND_ACTS = re.compile(r"-(delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)\b")
+_UNITS = re.compile(r"--(no-pager|user|full|all|failed|plain|no-legend|quiet)|--(type|state)=[\w,-]+|-[alq]+")
+# What grep is told to leave out is not shown.
+_LEFT_OUT = re.compile(r"--exclude(?:-dir)?=(['\"]?)[\w.*?-]+\1(?=\s|$)")
 _SED = re.compile(r"(\d+|\$|/[^/]*/)?(,(\d+|\$|/[^/]*/))?p")
 _XARGS = frozenset("grep cat ls head tail wc stat md5sum sha256sum basename dirname".split())
 _PREFIX = re.compile(r"(SYSTEMD_PAGER|PAGER|GIT_PAGER)=(cat)?|(LC_ALL|LANG)=[\w.-]*")
@@ -92,9 +97,9 @@ class _Word(str):
 
 
 def _commands(line: str, strict: bool) -> list[list[_Word]]:
-    """The simple commands of one line, each as its words."""
+    """The simple commands of a line (or of several), each as its words."""
     line = _QUIET.sub(" ", line)
-    if any(ord(c) < 32 or ord(c) == 127 or c in _QUOTES for c in line) or "`" in line or "$(" in line:
+    if any(ord(c) < 32 and c != "\n" or ord(c) == 127 or c in _QUOTES for c in line) or "`" in line or "$(" in line:
         raise _Unread
     if strict and "^" in line:
         raise _Unread
@@ -120,7 +125,7 @@ def _commands(line: str, strict: bool) -> list[list[_Word]]:
             if j < 0:
                 raise _Unread
             inside = line[i + 1 : j]
-            if strict and re.search(r"[&|<>;%]", inside):
+            if strict and re.search(r"[&|<>;%\n]", inside):
                 raise _Unread  # cmd does not quote with '
             word, i = (word or "") + inside, j + 1
             continue
@@ -134,7 +139,7 @@ def _commands(line: str, strict: bool) -> list[list[_Word]]:
                         i += 1
                 elif line[i] == "$":
                     expands = True
-                elif line[i] == "!":
+                elif line[i] == "!" or strict and line[i] == "\n":
                     raise _Unread
                 word, i = word + line[i], i + 1
             if i >= len(line):
@@ -143,6 +148,9 @@ def _commands(line: str, strict: bool) -> list[list[_Word]]:
             continue
         if c == " ":
             end()
+        elif c == "\n":
+            end()
+            commands.append([])
         elif c in ";|&":
             end()
             if c == "&" and line[i : i + 2] != "&&":
@@ -152,7 +160,7 @@ def _commands(line: str, strict: bool) -> list[list[_Word]]:
         elif c in "<>(){}!" or c == "#" and word is None:
             raise _Unread
         elif c == "\\":
-            if i + 1 >= len(line) or line[i + 1] in " ;|&<>\"'$(){}!#\\":
+            if i + 1 >= len(line) or line[i + 1] in " \n;|&<>\"'$(){}!#\\":
                 raise _Unread
             word, i = (word or "") + line[i + 1], i + 1
         else:
@@ -238,8 +246,11 @@ def _reads(words: list[_Word], depth: int) -> bool:
     if name == "service":
         return len(args) == 2 and args[1] == "status"
     if name in _SHOWS:
-        while args and args[0] in ("--no-pager", "--user", "--full", "-l"):
+        units = name == "systemctl"
+        while args and (args[0] in ("--no-pager", "--user", "--full", "-l") or units and _UNITS.fullmatch(args[0])):
             args = args[1:]
+        if units and not args:
+            return True  # lists the units
         if name == "apt" and any(a.startswith(("-o", "-c", "--o", "--c")) for a in args):
             return False
         return bool(args) and args[0] in _SHOWS[name].split()
@@ -257,11 +268,11 @@ def _line_reads(line: str, strict: bool, depth: int = 0) -> bool:
 def why_ask(text: str, app: str | None = None) -> str:
     """Why running `text` asks first, or "" when all of it only reads."""
     try:
-        if not all(_line_reads(line, app not in _BROWSERS) for line in text.split("\n")):
+        if not _line_reads(text, app not in _BROWSERS):
             return CHANGES
     except _Unread:
         return CHANGES
-    return SECRETS if _SECRET.search(text) else ""
+    return SECRETS if _SECRET.search(_LEFT_OUT.sub("", text)) else ""
 
 
 # Single keys a pager takes: they show another part, or leave it.
@@ -290,13 +301,24 @@ class ConsoleLine:
         (key,) = keys if len(keys) == 1 else ("",)
         return "it answers a program in a console" if len(key) == 1 and key not in _PAGER else ""
 
-    def typed(self, text: str, confirmed: bool) -> str:
+    def as_typed(self, text: str) -> str:
+        """`text` with a Tab inside quotes written \\t: the key would ask the
+        shell to complete a name, and the Tab would be lost."""
+        if self.text is None or "\t" not in text:
+            return text
+        out = ""
+        for c in text:
+            out += "\\t" if c == "\t" and command_lines(self.text + out + "\n")[-1] else c
+        return out
+
+    def typed(self, text: str, confirmed: bool, app: str | None = None) -> str:
         """Text that went in. Returns the lines it ran (a line break in it)."""
         if self.text is None:
             self.approved = None
             return text if "\n" in text else ""
         whole = self.text + text
-        ran, _, self.text = whole.rpartition("\n")
+        *before, self.text = whole.split("\n") if app not in _BROWSERS else command_lines(whole)
+        ran = "\n".join(before)
         self.ran = self.ran or bool(ran)
         self.approved = self.text if confirmed else None
         return ran

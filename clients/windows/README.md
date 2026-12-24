@@ -105,7 +105,7 @@ asks once for the mouse and keyboard, then only before sensitive steps: pay, buy
 send, publish, delete, sign in or type a password, close a window, Return in a
 chat or mail, or Return where the app does not say what has the focus.
 It goes by the names apps give their buttons: a click on a button with no name
-asks only when the task itself is about something sensitive. No answer in 10
+asks only when the task itself is about something sensitive. No answer in 30
 seconds is a no. After a yes the step waits until your mouse is still, 5
 seconds at most; later a move of 40 pixels or more, a click, the wheel or a key
 stops the task, and its record says which. Esc twice stops it, except while a window running as
@@ -127,7 +127,7 @@ Each task leaves a record in `~/.freefall/bar-tasks/`, one file named by its dat
 and time (its icon by the clock, "Task records", opens the folder): the request,
 every line the planner sent and how it went, the questions and your answers, what
 Freefall said, and the titles of the windows that came to the front. Text it
-typed is kept as its length only, except commands it ran in a console: those are
+typed is kept as its length only, except commands it ran in a console or asked to run: those are
 in `console.txt`, without the passwords it recognises. A folder of the same name has the screenshots
 and zooms the planner was sent, as they were sent, so whatever was on the screen
 is in them, and what it was told about windows and tabs. It all stays on this computer: the newest 200 records, and the

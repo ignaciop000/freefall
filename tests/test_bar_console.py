@@ -10,7 +10,7 @@ from freefall.commands import parse_line
 from freefall.config import Config
 from freefall.decide.local import LocalDecider
 from freefall.safety.gate import TypedLine
-from freefall.server.console import SECRETS, UNKNOWN, why_ask
+from freefall.server.console import SECRETS, UNKNOWN, ConsoleLine, why_ask
 from freefall.server.dispatch import BAR_ASKS_S, WireGate
 from freefall.server.session import Session
 from brain_host import as_brain_host
@@ -37,6 +37,10 @@ IN = "pct exec 124 -- sh -lc "
         "awk '{print $1}' /etc/hosts",
         "find . -name x | xargs grep y",
         "ls\npwd",
+        "command -v podman; command -v docker; systemctl --no-pager --type=service --all | grep -i scanopy",
+        "systemctl cat a b; printf '\n--- env refs ---\n'; grep -R --exclude='*secret*' --exclude='*.db' 'X_IP' /etc /opt 2>/dev/null | head -80",
+        "systemctl --failed",
+        IN + "'ls\npwd'",
         "",
     ],
 )
@@ -50,6 +54,13 @@ def test_reading_does_not_ask(line):
         "rm x",
         "ls; rm x",
         "ls\nrm x",
+        "printf 'a\n'\nrm x",
+        "printf 'a\n'; rm x",
+        IN + "'ls\nrm x'",
+        "ls \\\nrm x",
+        "systemctl --now disable x",
+        "systemctl --all stop x",
+        "systemctl -H host reboot",
         "ls & rm x",
         "ls | tee x",
         "echo a > /etc/hosts",
@@ -123,6 +134,8 @@ def test_anything_else_asks(line):
         'echo ^" & del x ^"',
         'echo "a\\"; rm x; "',
         "echo \u201ca\u201d",
+        "echo 'a\ndel x'",
+        'echo "a\ndel x"',
         "cat a\\;rm x",
         "ls `; rm x",
     ],
@@ -134,15 +147,21 @@ def test_what_windows_shells_read_differently_asks(line):
 def test_a_file_with_passwords_asks():
     for line in ("cat /opt/x/.env", "cat /etc/shadow", IN + "'cat /root/.ssh/id_rsa'", "ls | grep password"):
         assert why_ask(line, "chrome") == SECRETS
+    for line in (
+        "cat '--exclude=' /etc/shadow ''",
+        "cat '--exclude=';cat /etc/shadow;echo ''",
+        "cat --exclude=a /x/.env",
+    ):
+        assert why_ask(line, "chrome") == SECRETS
 
 
-def run(monkeypatch, *lines, answer=True, app="chrome"):
+def run(monkeypatch, *lines, answer=True, app="chrome", title="Terminal input"):
     """The questions a series of lines asks, in one task."""
     as_brain_host(monkeypatch, "windows")
     asked = []
 
     async def landing(at=None):
-        return app, [{"role": "field", "title": "Terminal input"}]
+        return app, [{"role": "field", "title": title}]
 
     async def emit(*a, **k):
         pass
@@ -151,7 +170,7 @@ def run(monkeypatch, *lines, answer=True, app="chrome"):
         pass
 
     async def request(key, kind, timeout, **data):
-        assert timeout == data["countdown_s"] == BAR_ASKS_S == 10
+        assert timeout == data["countdown_s"] == BAR_ASKS_S == 30
         asked.append(data["summary"])
         return answer
 
@@ -190,6 +209,32 @@ def test_the_recorded_task_asks_only_for_its_change(monkeypatch):
     )
     assert set(actions) == {"allow"}
     assert len(asked) == 1 and "systemctl restart" in asked[0]
+
+
+def test_tabs_and_line_breaks_inside_quotes_do_not_ask(monkeypatch):
+    # Real case, 2026-12-24: six questions, four for commands that only read.
+    asked = run(
+        monkeypatch,
+        "click 316 222",
+        r'''type "docker ps --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}'"''',
+        "press return",
+        r'''type "systemctl cat a; printf '\n--- env ---\n'; grep -R --exclude='*secret*' X /etc | head -80"''',
+        "press return",
+        'type "systemctl restart a"',
+        "press return",
+    )[1]
+    assert len(asked) == 1 and "restart" in asked[0]
+    line = ConsoleLine()
+    assert line.as_typed("echo 'a\tb'\tc") == "echo 'a\\tb'\tc"
+    # The same text in a field that is no console still asks.
+    assert run(monkeypatch, r'type "a\tpassword b"', title="Name")[1]
+
+
+def test_a_command_it_asked_for_is_in_the_record(tmp_path, monkeypatch):
+    monkeypatch.setenv(sent_images.ENV, str(tmp_path / "t"))
+    run(monkeypatch, 'type "sed -i s/a/b/ /etc/x; echo TOKEN=hunter2"', answer=False)
+    kept = (tmp_path / "t" / "console.txt").read_text("utf-8")
+    assert "asked: sed -i s/a/b/ /etc/x" in kept and "hunter2" not in kept
 
 
 def test_a_no_and_what_the_task_did_not_type(monkeypatch):

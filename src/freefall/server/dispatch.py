@@ -36,6 +36,7 @@ from ..platforms import resolve_platform
 from ..act.keys import normalize_key
 from ..safety.gate import (
     MODIFIER_KEYS,
+    BREAK_UNREAD,
     TAB_UNREAD,
     TEXT_INPUT_ROLES,
     TEXT_VERBS,
@@ -171,7 +172,8 @@ LOSES = re.compile(
 REPLACES = re.compile(r"reemplaz|\breplace", re.IGNORECASE)  # asked in a dialog; a menu item only opens one
 CLICKS = frozenset({"click", "double", "drag"})
 # How long a question of the bar's waits for an answer; none is a no.
-BAR_ASKS_S = 10
+BAR_ASKS_S = 30
+UNKNOWN_FOCUS = "the focused element is unknown"
 
 
 class WireGate(SafetyGate):
@@ -220,12 +222,15 @@ class WireGate(SafetyGate):
         ask only for Return, and for a click in a task that is itself about
         something sensitive."""
         self.in_console = False
-        if v.action == "deny" or (v.force and TAB_UNREAD not in v.reason):
+        a, text = cmd.args, cmd.verb in TEXT_VERBS
+        # Forced only for the Tabs or line breaks in the text, which in a
+        # console are part of the command.
+        keys_in = v.force and text and (BREAK_UNREAD in v.reason or v.reason.startswith(("risk ", UNKNOWN_FOCUS)))
+        if v.action == "deny" or (v.force and TAB_UNREAD not in v.reason and not keys_in):
             return v
         rule = self.rule_check(cmd)
         if rule is not None and rule.action == "deny":
             return rule
-        a, text = cmd.args, cmd.verb in TEXT_VERBS
         app, els = None, []
         if cmd.verb in CLICKS:
             app, els = await self.s.landing((a.get("x2", a.get("x")), a.get("y2", a.get("y"))))
@@ -265,12 +270,15 @@ class WireGate(SafetyGate):
             # What a command does decides, once for the text and its Return.
             self.in_console, self.console_app = True, app
             if text:
+                a["text"] = self.console.as_typed(a["text"])
                 why = self.console.ask_type(a["text"], app)
             elif returns:
                 why = self.console.ask_return(app)
             else:
                 why = self.console.ask_key(keys)
             return Verdict("confirm", f"in a console: {why}") if why else Verdict("allow", "it only reads")
+        if keys_in:
+            return v
         if returns:
             if app in RETURN_ACTS_IN:
                 return Verdict("confirm", f"Return in {app or 'a console'} sends or runs what is typed")
@@ -323,6 +331,10 @@ class WireGate(SafetyGate):
         # asks even with confirmations off.
         if (verdict.force or self.only_sensitive) and verdict.reason.removeprefix("target is ") != target:
             what += f" ({verdict.reason})"
+        if self.in_console:
+            typed = cmd.args["text"] if cmd.verb in TEXT_VERBS else ""
+            if line := (self.console.text or "") + typed:
+                sent_images.keep_console(line, asked=True)
         wait = BAR_ASKS_S if self.only_sensitive else 60
         began = asyncio.get_running_loop().time()
         approved = await s.request(
@@ -364,7 +376,7 @@ class WireGate(SafetyGate):
             return
         ran = ""
         if cmd.verb in TEXT_VERBS:
-            ran = self.console.typed(cmd.args["text"], confirmed)
+            ran = self.console.typed(cmd.args["text"], confirmed, self.console_app)
         elif presses_return(cmd):
             ran = self.console.returned()
         elif cmd.verb in ("press", "hold"):

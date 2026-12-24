@@ -34,6 +34,7 @@ def keep_told(text: str) -> None:
 _KNOWN = re.compile(
     r"\s*(sudo |pct |qm |docker |systemctl |service |journalctl |cat |ls\b|cd |grep |find |sed |awk |head |tail |echo |tee |"
     r"cp |mv |rm |mkdir |chmod |chown |ln |touch |apt |apt-get |dpkg |ip |ss |ps\b|kill |sh |bash |ssh |git |nano |vi |"
+    r"command |timeout |for |if |while |set |test |env |pvesm |ping |dig |curl |stat |du |df\b|free\b|psql |sqlite3 |"
     r"caddy |nginx |ufw |iptables |reboot\b|shutdown\b|clear\b|printf |export |curl |wget |npm |pip |python\S* |[A-Z][a-z]+-[A-Z]\w+)"
 )
 _ASSIGNS = re.compile(
@@ -41,16 +42,37 @@ _ASSIGNS = re.compile(
 )
 
 
-def keep_console(ran: str) -> None:
-    """A command the task ran in a console, for `console.txt`, at once: the
-    task may end with it. Passwords it names are cut out as far as they show."""
+def command_lines(text: str) -> list[str]:
+    """The lines a shell takes one by one: a line break inside quotes is part
+    of its command. What a quote never closes is all in the last one."""
+    lines, quote, skip = [""], "", False
+    for c in text:
+        if skip:
+            skip = False
+        elif c == "\\" and quote != "'":
+            skip = True
+        elif c == quote:
+            quote = ""
+        elif not quote and c in "'\"":
+            quote = c
+        elif not quote and c == "\n":
+            lines.append("")
+            continue
+        lines[-1] += c
+    return lines
+
+
+def keep_console(ran: str, asked: bool = False) -> None:
+    """A command the task ran in a console, or asked to run, for `console.txt`,
+    at once: the task may end with it. Passwords it names are cut out as far as they show."""
     folder = os.environ.get(ENV)
     if not folder:
         return
     lines = []
-    for line in ran.split("\n"):
+    for line in command_lines(ran):
         kept = _ASSIGNS.sub(r"\1[redacted]", redact(line)) if _KNOWN.match(line) else f"[{len(line)} chars]"
-        lines.append(f"{time.strftime('%H:%M:%S')} {kept}\n")
+        kept = kept.replace("\n", "\\n").replace("\t", "\\t")
+        lines.append(f"{time.strftime('%H:%M:%S')} {'asked: ' if asked else ''}{kept}\n")
     try:
         Path(folder).mkdir(mode=0o700, parents=True, exist_ok=True)
         with Path(folder, "console.txt").open("a", encoding="utf-8") as f:
