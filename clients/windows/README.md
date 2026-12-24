@@ -105,8 +105,10 @@ asks once for the mouse and keyboard, then only before sensitive steps: pay, buy
 send, publish, delete, sign in or type a password, close a window, Return in a
 chat or mail, or Return where the app does not say what has the focus.
 It goes by the names apps give their buttons: a click on a button with no name
-asks only when the task itself is about something sensitive. No answer in 30
-seconds is a no. After a yes the step waits until your mouse is still, 5
+asks only when the task itself is about something sensitive. A question
+pauses the task until you press Approve or Reject, for half an hour at most, then it ends; meanwhile
+no screen is captured. Reject goes on without that step. After an Approve that took more than 30 seconds, or
+with another window in front, Freefall looks at the screen again before the step, and does not ask twice. After a yes the step waits until your mouse is still, 5
 seconds at most; later a move of 40 pixels or more, a click, the wheel or a key
 stops the task, and its record says which. Esc twice stops it, except while a window running as
 administrator has focus; so does moving the mouse while it acts. It can open

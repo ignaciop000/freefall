@@ -555,9 +555,9 @@ impl<T: Transport> Client<T> {
                 self.run_queue()?;
             }
             BrainEvent::ConfirmRequest(r) if self.cfg.confirm == ConfirmPolicy::Ask && !self.stopped => {
-                // Any number the brain sends: never more than a minute, its own limit.
+                // Any number the brain sends: never more than an hour (it waits half of one).
                 let wait = Duration::try_from_secs_f64(r.countdown_s).unwrap_or_default();
-                let until = Instant::now() + wait.min(Duration::from_secs(60));
+                let until = Instant::now() + wait.min(Duration::from_secs(3600));
                 self.questions.push_back((r.clone(), until));
             }
             BrainEvent::ConfirmRequest(r) => {

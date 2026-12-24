@@ -12,8 +12,9 @@ from freefall.commands import parse_line
 from freefall.config import Config
 from freefall.decide.local import LocalDecider
 from freefall.safety.gate import TypedLine
+from freefall.safety.killswitch import KillSwitch
 from freefall.server.console import SECRETS, UNKNOWN, ConsoleLine, recent_changes, why_ask
-from freefall.server.dispatch import BAR_ASKS_S, WireGate
+from freefall.server.dispatch import BAR_WAITS_S, NOBODY, WireGate
 from freefall.server.session import Session
 from brain_host import as_brain_host
 from freefall.providers.fake import FakeProvider
@@ -212,13 +213,20 @@ def run(monkeypatch, *lines, answer=True, app="chrome", title="Terminal input", 
         pass
 
     async def request(key, kind, timeout, **data):
-        assert timeout == data["countdown_s"] == BAR_ASKS_S == 30
+        assert timeout == BAR_WAITS_S == data["countdown_s"] - 5 == 1800
         asked.append(data["summary"])
         return answer
 
     s = SimpleNamespace(cfg=Config(), mode="drive", state={}, held=set(), typed_line=TypedLine(), cmd_id="c")
     s.platform, s.confirmations, s.only_sensitive, s.landing, s.emit = "windows", True, True, landing, emit
     s.label, s.request, s.waited_for_user = label, request, lambda seconds: None
+    shown = SimpleNamespace(seq=1, meta={"front_title": "pserver"})
+
+    async def wait_for(predicate, timeout):
+        return shown
+
+    s.answered_seq = 0
+    s.ring = SimpleNamespace(newest=lambda: shown, wait_for=wait_for)
 
     async def go():
         gate = WireGate(s, LocalDecider())
@@ -283,7 +291,18 @@ def test_tabs_and_line_breaks_inside_quotes_do_not_ask(monkeypatch):
 def test_removing_a_named_file_asks_and_the_rest_stays_refused(monkeypatch):
     actions, asked = run(monkeypatch, 'type "rm -f /etc/x.d/a.conf && systemctl daemon-reload"', "press return")
     assert actions == ["allow", "allow"] and len(asked) == 1
-    for line in ("rm -rf /tmp/x", "rm -r x", "rm /tmp/*", "rm $X", "rm x; shutdown now", "rm x; rm -rf y", "sudo rm x"):
+    line = "rm -f /etc/x.d/a.conf && rmdir /etc/x.d 2>/dev/null || true; systemctl daemon-reload"
+    assert run(monkeypatch, f'type "{line}"')[0] == ["allow"]
+    for line in (
+        "rm -rf /tmp/x",
+        "rm -r x",
+        "rm /tmp/*",
+        "rm $X",
+        "rm x; shutdown now",
+        "rmdir *",
+        "rm x; rm -rf y",
+        "sudo rm x",
+    ):
         assert run(monkeypatch, f'type "{line}"') == (["deny"], []), line
     assert run(monkeypatch, 'type "rm x"', app="windowsterminal") == (["deny"], [])
     assert run(monkeypatch, 'type "rm x"', title="Name") == (["deny"], [])
@@ -298,7 +317,7 @@ def test_the_first_change_is_checked_once(monkeypatch):
     assert actions == ["allow", "allow", "deny", "allow", "allow"] and len(asked) == 1
 
 
-async def bar_task(monkeypatch, script):
+async def bar_task(monkeypatch, script, answers=(), titles=()):
     """One task of the bar with the brain the app runs: what ran, what was
     asked, what the planner was told, and how it ended."""
     planner, told = FakeProvider(script=script), []
@@ -319,7 +338,8 @@ async def bar_task(monkeypatch, script):
         self.only_sensitive = True
 
     monkeypatch.setattr(WireGate, "__init__", bar_gate)
-    ran, asked, seq = [], [], 17
+    ran, asked, seq, answers, titles = [], [], 17, list(answers), list(titles)
+    title = "pserver"
     async with client(decider="local", platform="windows") as (ws, s):
         s.only_sensitive = True
         await send(ws, "input.text.append", text="corregí el warning")
@@ -336,13 +356,16 @@ async def bar_task(monkeypatch, script):
                         await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
                 elif kind == "confirm.request":
                     asked.append(data["summary"])
-                    await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=True)
+                    answer = answers.pop(0) if answers else True
+                    if answer is not None:
+                        await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=answer)
+                    title = titles.pop(0) if titles else title
                 elif kind == "task.updated" and data.get("state") in ("done", "failed", "stopped", "cancelled"):
                     return ran, asked, told, data["state"]
-                if kind in ("computer.commands", "computer.safety.finished"):
+                if kind in ("computer.commands", "computer.safety.finished", "confirm.request"):
                     seq += 1
                     await ws.send(frame(seq=seq))
-                    await send(ws, "media.frame.meta", seq=seq, display=7)
+                    await send(ws, "media.frame.meta", seq=seq, display=7, front_title=title)
 
 
 def test_a_line_held_back_or_refused_does_not_end_the_task(monkeypatch):
@@ -352,6 +375,44 @@ def test_a_line_held_back_or_refused_does_not_end_the_task(monkeypatch):
     assert ran == ['type "echo A=1 >> /etc/x"', "press return"], "nothing after a line that did not run"
     assert len(asked) == 1 and state == "done"
     assert "check it once" in told[1] and "never runs text like that" in told[2]
+
+
+def test_a_no_goes_on_without_the_step(monkeypatch):
+    script = ['type "foo --change"\npress return\n', 'type "ls"\npress return\n', 'done "Listo."\n']
+    ran, asked, told, state = asyncio.run(bar_task(monkeypatch, script, answers=[False]))
+    assert ran == ['type "ls"', "press return"] and len(asked) == 1 and state == "done"
+    assert "said no" in told[1]
+
+
+@pytest.mark.parametrize("late", [True, False])
+def test_a_late_yes_looks_again_and_does_not_ask_twice(monkeypatch, late):
+    line = 'type "foo --change"\npress return\n'
+    if late:
+        monkeypatch.setattr("freefall.server.dispatch.BAR_QUICK_S", -1)
+    script = ['type "ls"\npress return\n', line, line, 'done "Listo."\n']
+    ran, asked, told, state = asyncio.run(bar_task(monkeypatch, script))
+    assert ran[2:4] == ['type "foo --change"', "press return"] and state == "done"
+    assert ("send exactly the same line" in told[2]) == late and len(asked) == (1 if late else 2)
+
+
+def test_a_yes_does_not_type_in_another_window(monkeypatch):
+    line = 'type "foo --change"\npress return\n'
+    # Another window came forward and stays there: looked at again, then asked again.
+    script = ['type "ls"\npress return\n', line, line, 'done "Listo."\n']
+    ran, asked, told, state = asyncio.run(bar_task(monkeypatch, script, titles=["Correo"]))
+    assert "send exactly the same line" in told[2] and len(asked) == 2 and state == "done"
+
+
+def test_nobody_there_ends_the_task(monkeypatch):
+    monkeypatch.setattr("freefall.server.dispatch.BAR_WAITS_S", 0.05)
+    reasons = []
+    trigger = "freefall.safety.killswitch.KillSwitch.trigger"
+    monkeypatch.setattr(
+        trigger, (lambda real: lambda self, why="": (reasons.append(why), real(self, why))[1])(KillSwitch.trigger)
+    )
+    script = ['type "foo --change"\npress return\n', 'done "Listo."\n']
+    ran, asked, _, state = asyncio.run(bar_task(monkeypatch, script, answers=[None]))
+    assert ran == [] and state != "done" and NOBODY in reasons
 
 
 def test_a_page_not_opened_again_does_not_end_the_task(monkeypatch):
@@ -427,7 +488,8 @@ def test_the_wait_for_an_answer_is_not_the_tasks_time():
         s.planning = SimpleNamespace(cfg=SimpleNamespace(max_seconds=420.0))
         async with asyncio.timeout(100) as s.task_limit:
             before = s.task_limit.when()
-            s.waited_for_user(8)
+            s.waited_for_user(1800)
+            s.waited_for_user(8 - 1800)
             return s.task_limit.when() - before, s.planning.cfg.max_seconds
 
     assert asyncio.run(go()) == (pytest.approx(8), 428.0)

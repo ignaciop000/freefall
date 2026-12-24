@@ -386,7 +386,8 @@ pub fn log_lines(prefix: &str, log: impl IntoIterator<Item = String>) -> Vec<Str
 /// Answer the brain until the task ends. `Ok` when it is done or the user
 /// pressed Esc twice (their own stop, reported as a line); an error when the
 /// brain stopped it or `budget` ran out. Polls take the remaining budget, so a
-/// huge `--seconds` never overflows an `Instant`.
+/// huge `--seconds` never overflows an `Instant`. While a question is open the
+/// task is paused: the time does not count, and no screen is captured or sent.
 fn wait_for_task<T: Transport>(
     c: &mut Client<T>,
     budget: Duration,
@@ -394,8 +395,11 @@ fn wait_for_task<T: Transport>(
     ui: Option<&Ui>,
 ) -> Result<(), String> {
     let mut last_frame = Duration::ZERO;
+    let mut budget = budget;
     loop {
-        let remaining = budget.saturating_sub(elapsed());
+        let began = elapsed();
+        let paused = c.question().is_some();
+        let remaining = budget.saturating_sub(began);
         if remaining.is_zero() {
             break;
         }
@@ -424,8 +428,14 @@ fn wait_for_task<T: Transport>(
         }
         // A read can cross both the refresh interval and the task timeout.
         let now = elapsed();
+        if paused {
+            budget = budget.saturating_add(now.saturating_sub(began));
+        }
         if now >= budget {
             break;
+        }
+        if c.question().is_some() {
+            continue;
         }
         if now.saturating_sub(last_frame) >= Duration::from_secs(1) {
             c.capture_once()?;
@@ -818,6 +828,40 @@ mod tests {
         check(&["stopped"], 2, Err("task stopped".into()), 1);
         check(&["active"], 1, Err(TASK_TIMEOUT.into()), 1);
         check(&["active", "done"], 2, Ok(()), 2);
+    }
+
+    #[test]
+    fn a_question_pauses_the_task_and_the_screen() {
+        use crate::protocol::{encode, ev};
+        use crate::transport::mem_pair;
+        use serde_json::json;
+
+        let (transport, mut brain) = mem_pair();
+        let (backends, h) = fakes::backends(Some(FAKE_TARGET));
+        let mut cfg = ClientConfig::new("test");
+        cfg.confirm = ConfirmPolicy::Ask;
+        let mut c = Client::new(cfg, transport, backends);
+        let mut say = |kind, seq, data: serde_json::Value| {
+            brain.send_text(encode(kind, Some("s_1"), 0.0, seq, &data)).unwrap();
+        };
+        say(ev::SESSION_CREATED, 1, json!({"session": "s_1", "brain": "test"}));
+        c.start(Duration::from_secs(1)).unwrap();
+        let ask = json!({"confirm_id": "k", "cmd_id": "c", "summary": "x", "countdown_s": 1805.0});
+        say(ev::CONFIRM_REQUEST, 2, ask);
+        c.pump(Duration::from_secs(1)).unwrap();
+        assert!(c.question().is_some());
+        // Ten minutes go by with a budget of five seconds: still waiting, no screen sent.
+        say(ev::SAY, 3, json!({"text": "one"}));
+        say(ev::SAY, 4, json!({"text": "two"}));
+        say(
+            ev::TASK_UPDATED,
+            5,
+            json!({"task_id": 1, "state": "done", "title": "t"}),
+        );
+        let mut clock = [0, 300, 300, 600, 600].into_iter().map(Duration::from_secs);
+        let budget = Duration::from_secs(5);
+        assert_eq!(wait_for_task(&mut c, budget, || clock.next().unwrap(), None), Ok(()));
+        assert_eq!(*h.grabs.borrow(), 0);
     }
 
     #[test]

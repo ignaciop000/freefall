@@ -334,10 +334,10 @@ def removes_files(text: str) -> str | None:
         return None
     rest, removes = [], False
     for words in commands:
-        if words[0] != "rm":
+        if words[0] not in ("rm", "rmdir"):  # rmdir only removes an empty one
             rest.append(" ".join(words))
             continue
-        names = [a for a in words[1:] if not re.fullmatch(r"-[fiv]+", a)]
+        names = [a for a in words[1:] if words[0] == "rmdir" or not re.fullmatch(r"-[fiv]+", a)]
         if not names or any(a.expands or re.search(r"^-|[*?\[~]|/$", a) for a in names):
             return None
         removes = True

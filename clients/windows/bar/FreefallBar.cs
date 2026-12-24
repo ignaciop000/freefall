@@ -308,7 +308,8 @@ public class Bar : Application
     Worker run;
     Drop drop;
     string askId, lastLog = "";
-    bool refused; // you said no to a step, which ends the task
+    bool refused; // you said no to the screen or the mouse, which ends the task
+    bool askStep; // the question is about one step: the task is paused, and a no goes on without it
     readonly List<string> said = new List<string>();
     // What you asked and how it ended, so that you can answer a question. Only
     // in memory, for half an hour; every task gets a client and a brain of its own.
@@ -502,12 +503,13 @@ public class Bar : Application
         bool consent = kind == "consent", drive = kind == "drive";
         object seconds;
         askSince = DateTime.Now;
-        askEnds = m.TryGetValue("seconds", out seconds) && seconds != null ? askSince.AddSeconds(Math.Max(0, Math.Min(60, Convert.ToDouble(seconds)))) : DateTime.MaxValue;
+        askEnds = m.TryGetValue("seconds", out seconds) && seconds != null ? askSince.AddSeconds(Math.Max(0, Math.Min(3600, Convert.ToDouble(seconds)))) : DateTime.MaxValue;
         askWhat.Text = consent ? "Let Freefall see this and send it?" : drive ? "Let Freefall use your mouse and keyboard?" : text;
-        askWhy.Text = consent || drive ? text : "Freefall asks before this step. No answer counts as no.";
-        yes.Content = consent || drive ? "Yes, allow" : "Yes, do it";
+        askWhy.Text = consent || drive ? text : "Paused until you answer. Reject goes on without this step.";
+        askStep = !consent && !drive;
+        yes.Content = askStep ? "Approve" : "Yes, allow"; no.Content = askStep ? "Reject" : "No";
         no.IsEnabled = true;
-        step.Text = "Waiting for you";
+        step.Text = askStep ? "Paused" : "Waiting for you";
         Show(askPanel, true); Show(hide, false); // a question must not wait out of sight
         if (drop != null) drop.Wait(true);
         Reveal();
@@ -521,7 +523,7 @@ public class Bar : Application
     {
         if (askId == null || !Running || FromFreefall() || (ok && !yes.IsEnabled)) return;
         run.Answer(askId, ok);
-        refused = !ok;
+        refused = !ok && !askStep;
         askId = null;
         CloseAsk();
         step.Text = "Working";
@@ -539,7 +541,8 @@ public class Bar : Application
     {
         // Not at once: a click meant for something else must not land on Yes.
         yes.IsEnabled = askId != null && (DateTime.Now - askSince).TotalSeconds > 0.7;
-        askSecs.Text = askId == null || askEnds == DateTime.MaxValue ? "" : Math.Ceiling(Math.Max(0, (askEnds - DateTime.Now).TotalSeconds)) + " s";
+        double left = askId == null || askEnds == DateTime.MaxValue ? 61 : (askEnds - DateTime.Now).TotalSeconds;
+        askSecs.Text = left > 60 ? "" : Math.Ceiling(Math.Max(0, left)) + " s"; // half an hour in all: only the end is worth a count
         if (Running && DateTime.Now > killAt) Finish(false, "Stopped.");
     }
 

@@ -172,8 +172,12 @@ LOSES = re.compile(
 )
 REPLACES = re.compile(r"reemplaz|\breplace", re.IGNORECASE)  # asked in a dialog; a menu item only opens one
 CLICKS = frozenset({"click", "double", "drag"})
-# How long a question of the bar's waits for an answer; none is a no.
-BAR_ASKS_S = 30
+# A question of the bar's pauses the task, this long at most. After a yes that
+# took longer than BAR_QUICK_S the user may have been elsewhere, so the planner
+# looks at the screen again before the line runs.
+BAR_WAITS_S = 1800
+BAR_QUICK_S = 30
+NOBODY = "nobody answered in 30 minutes"
 UNKNOWN_FOCUS = "the focused element is unknown"
 DANGEROUS = "dangerous shell text"
 REFUSED = (
@@ -188,7 +192,22 @@ CHECK_FIRST = (
     "Then nothing is left to change. Does the line you edit exist as you wrote it (one that starts with # is a comment)? "
     "Never make up a value: use only one the documentation lists. If all of it holds, send the command again; after it, check the new value itself, not only that the service is active."
 )
+REJECTED = (
+    "was not run: the user looked at it and said no. Do not send it again, nor the same thing in other words. If "
+    "something of it is typed already, clear it. Go on with what is left of the task without it. If nothing can be done "
+    "without it, tell the user with say what is left to do and end with done."
+)
+LOOK_AGAIN = (
+    "was not run yet: the user said yes, but the screen may have changed while they decided. Look at the screenshot. If "
+    "another window is in front, go back to the one it was for. If it still makes sense, send exactly the same line: "
+    "it runs without asking again."
+)
 MAX_TOLD = 3  # refused console lines a task goes on after
+
+
+def front_window(frame) -> str:
+    """The title of the window in front, without the counters in it."""
+    return re.sub(r"[\d()]+", "", (frame.meta.get("front_title") or "") if frame is not None else "").strip()
 
 
 class WireGate(SafetyGate):
@@ -223,6 +242,8 @@ class WireGate(SafetyGate):
         self.console_app: str | None = None
         self.checked = False  # the first change was looked at twice
         self.tell = ""  # why the last line did not run, when the task goes on
+        self.unanswered = False  # nobody answered the last question
+        self.approved: tuple | None = None  # a yes for a line that did not run yet
         self.removal: str | None = None  # a line that removes named files: asks
 
     async def assess(self, cmd, frame=None, context="", *args, **kwargs):
@@ -390,21 +411,50 @@ class WireGate(SafetyGate):
             typed = cmd.args["text"] if cmd.verb in TEXT_VERBS else ""
             if line := (self.console.text or "") + typed:
                 sent_images.keep_console(line, "asked: ")
-        wait = BAR_ASKS_S if self.only_sensitive else 60
-        began = asyncio.get_running_loop().time()
-        approved = await s.request(
-            key,
-            "confirm.request",
-            wait,
-            confirm_id=key,
-            cmd_id=s.cmd_id,
-            summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
-            countdown_s=wait,
-        )
-        if self.only_sensitive:
-            s.waited_for_user(asyncio.get_running_loop().time() - began)
+        summary = what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else "")
+        if not self.only_sensitive:
+            approved = await s.request(
+                key, "confirm.request", 60, confirm_id=key, cmd_id=s.cmd_id, summary=summary, countdown_s=60
+            )
+            await s.label("Working")
+            return approved is True
+        before = s.ring.newest()
+        this = (summary, self.console.text or "", front_window(before))
+        known, self.approved = self.approved == this, None
+        if known:
+            await s.label("Working")
+            return True
+        # The task's limits stand still meanwhile: moved now, as they would
+        # end it during the wait, and set right after it.
+        clock = asyncio.get_running_loop().time
+        began = clock()
+        s.waited_for_user(BAR_WAITS_S)
+        try:
+            # The client waits a little longer, so that silence is not a no.
+            approved = await s.request(
+                key,
+                "confirm.request",
+                BAR_WAITS_S,
+                confirm_id=key,
+                cmd_id=s.cmd_id,
+                summary=summary,
+                countdown_s=BAR_WAITS_S + 5,
+            )
+        finally:
+            waited = clock() - began
+            s.waited_for_user(waited - BAR_WAITS_S)
         await s.label("Working")
-        return approved is True
+        if approved is not True:
+            self.unanswered = approved is None
+            self.tell = "" if self.unanswered else REJECTED
+            return False
+        # The client sends no screen while it asks: the next one is from after.
+        now = await s.ring.wait_for(lambda f: f.seq > s.answered_seq and f.meta.get("meta_received"), 5)
+        moved = now is None or (this[2] and front_window(now) != this[2])  # no title: as before
+        if waited > BAR_QUICK_S or moved:
+            self.approved, self.tell = this, LOOK_AGAIN
+            return False
+        return True
 
     async def finalize(self, cmd, v):
         if self.only_sensitive:
@@ -817,13 +867,13 @@ class SessionBrain(Brain):
             return
         error = timing.extra.get("error")
         tell = getattr(self.gate, "tell", "") if timing.extra.get("verdict") == "deny" else ""
-        if tell and self._told < MAX_TOLD:
-            self._told += tell != CHECK_FIRST
+        if tell and (tell != REFUSED or self._told < MAX_TOLD):
+            self._told += tell == REFUSED
             self._done_summary = None
             self._refused_turn = True
             self.interrupt("command rejected")
             self.feedback.append(f"{cmd.as_written} {tell}")
-            sent_images.keep_told(f"The console line {tell}")
+            sent_images.keep_told(f"The line {tell}")
             return
         if error and (cmd.verb in draw.ALL_DRAW_VERBS or cmd.verb in READS_ITS_FRAME):
             # A drawing the client could not show (over a password field, too
@@ -848,7 +898,8 @@ class SessionBrain(Brain):
                 line = f"type ({len(cmd.args['text'])} characters)" if cmd.verb == "type" else cmd.raw
                 self.feedback.append(f"{line} did not run ({error.split(':')[0]}): {hint}")
             else:
-                self.killswitch.trigger(timing.extra.get("stop_reason") or "command failed or denied")
+                silence = NOBODY if getattr(self.gate, "unanswered", False) else ""
+                self.killswitch.trigger(timing.extra.get("stop_reason") or silence or "command failed or denied")
         elif cmd.verb == "note":
             await s.publish_tasks()
         elif cmd.verb in MUTATING:

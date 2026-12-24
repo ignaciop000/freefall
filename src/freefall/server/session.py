@@ -358,6 +358,7 @@ class Session:
         self.confirmations = getattr(cfg, "confirmations", True)
         # Whole-screen Drive: ask only before sensitive steps (WireGate).
         self.only_sensitive = False
+        self.answered_seq = -1
         self.earlier = []  # the bar's earlier tasks (request, result, from_user): it starts a brain per task
         # True when this session presented the owner token of the app that
         # started the brain (Hub.is_owner, public #958). Only the owner may
@@ -877,6 +878,8 @@ class Session:
                         self.resolve(current, r)
             case "confirm.reply":
                 if d["confirm_id"] != getattr(self, "cmd_id", None):
+                    newest = self.ring.newest()  # the last screen from before the answer
+                    self.answered_seq = newest.seq if newest is not None else -1
                     self.resolve(d["confirm_id"], d["approved"] is True)
             case "computer.input.nack":
                 await self.stop()
@@ -1289,7 +1292,8 @@ class Session:
         return turns, seconds
 
     def waited_for_user(self, seconds):
-        """The time a question was open does not count for the task's limit."""
+        """The time a question is open does not count for the task's limit. Less
+        than 0 takes back what it did not need."""
         limit = getattr(self, "task_limit", None)
         if limit is not None and not limit.expired() and limit.when() is not None:
             limit.reschedule(limit.when() + seconds)
