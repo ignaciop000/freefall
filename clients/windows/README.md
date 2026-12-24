@@ -113,7 +113,8 @@ administrator has focus; so does moving the mouse while it acts. It can open
 apps from the Start menu, folders, and web pages in your browser (`open`), but no
 consoles. In a console that is open, commands known to only read run at once
 (`ls`, `grep`, `systemctl status`, also inside `pct exec`, `docker exec` or `sh -c`);
-any other asks, once for the text and its Return, and so does reading a file
+a service restarts without asking too, except those the connection or the machine needs
+(ssh, network, Proxmox). Any other asks, once for the text and its Return, and so does reading a file
 named like one with passwords or keys. Text goes into Notepad and other edit
 controls whole, not letter by letter. It does not write in a document that already
 has text, nor save, without asking. For a plan

@@ -49,7 +49,7 @@ from ..safety.gate import (
     search_or_address_field,
 )
 from ..tasks.routines import Recording
-from .console import ConsoleLine
+from .console import BROWSERS, CHANGES, ConsoleLine, removes_files
 
 
 def target(cmd, frame):
@@ -175,6 +175,20 @@ CLICKS = frozenset({"click", "double", "drag"})
 # How long a question of the bar's waits for an answer; none is a no.
 BAR_ASKS_S = 30
 UNKNOWN_FOCUS = "the focused element is unknown"
+DANGEROUS = "dangerous shell text"
+REFUSED = (
+    "was not run: Freefall never runs text like that. Do it another way (no rm of a folder or a pattern, no sudo, no "
+    "script from the web), or say what is left to do and why."
+)
+# Before the first line of a task that may change something in a console.
+CHECK_FIRST = (
+    "was not run yet: it may change something, so check it once. What does the documentation in your notes and pictures "
+    "say about this change on this installation, above all where it says to leave it as it is? If it advises against it, "
+    "do not do it, also when an earlier answer of yours proposed it: say why and end with done. Is it already as wanted? "
+    "Then nothing is left to change. Does the line you edit exist as you wrote it (one that starts with # is a comment)? "
+    "If all of it holds, send the command again; after it, check the new value itself, not only that the service is active."
+)
+MAX_TOLD = 3  # refused console lines a task goes on after
 
 
 class WireGate(SafetyGate):
@@ -207,6 +221,9 @@ class WireGate(SafetyGate):
         self.console = ConsoleLine()
         self.in_console = False  # the line being checked lands in one
         self.console_app: str | None = None
+        self.checked = False  # the first change was looked at twice
+        self.tell = ""  # why the last line did not run, when the task goes on
+        self.removal: str | None = None  # a line that removes named files: asks
 
     async def assess(self, cmd, frame=None, context="", *args, **kwargs):
         if self.only_sensitive and (request := getattr(self.s, "answers", None)):
@@ -215,6 +232,36 @@ class WireGate(SafetyGate):
         self.context = context
         return await super().assess(cmd, frame, context, *args, **kwargs)
 
+    def text_rules(self, text):
+        v = super().text_rules(text)
+        if v is not None and v.reason == DANGEROUS and self.removal is not None and text == self.removal:
+            return None  # looked at in `sensitive`, and the user was asked
+        return v
+
+    @staticmethod
+    def is_console(app, els):
+        """The user's terminal, or one inside an editor or a page."""
+        names = element_names(els[0] if els else {})
+        return app in CONSOLES or any(re.search(r"\bterminal\b", n, re.IGNORECASE) for n in names)
+
+    async def denied(self, cmd, v):
+        """A denied text in a console: None when it only removes files it
+        names, in a page's console (the Windows rules refuse any `rm`), which
+        asks like any change. Else it stays denied, and the task goes on."""
+        if cmd.verb not in TEXT_VERBS or v.reason != DANGEROUS:
+            return v
+        app, els = await self.s.landing()
+        if not self.is_console(app, els):
+            return v
+        line = (self.console.text or "") + cmd.args["text"]
+        rest = removes_files(line) if app in BROWSERS and self.console.text is not None else None
+        if rest is not None and super().text_rules(rest) is None:
+            self.removal = line
+            return None
+        sent_images.keep_console(line, "refused: ")
+        self.tell = REFUSED
+        return v
+
     async def sensitive(self, cmd, v):
         """The verdict on the name of what the line lands on, read from the
         client now, in command order. `assess` ran earlier and had no names,
@@ -222,16 +269,21 @@ class WireGate(SafetyGate):
         could not tell a Pay button from a folder. Not knowing is a reason to
         ask only for Return, and for a click in a task that is itself about
         something sensitive."""
-        self.in_console = False
+        self.in_console, self.tell = False, ""
         a, text = cmd.args, cmd.verb in TEXT_VERBS
         # Forced only for the Tabs or line breaks in the text, which in a
         # console are part of the command.
         keys_in = v.force and text and (BREAK_UNREAD in v.reason or v.reason.startswith(("risk ", UNKNOWN_FOCUS)))
-        if v.action == "deny" or (v.force and TAB_UNREAD not in v.reason and not keys_in):
+        if v.action == "deny":
+            if (v := await self.denied(cmd, v)) is not None:
+                return v
+            v = Verdict("confirm", "removes files")
+        if v.force and TAB_UNREAD not in v.reason and not keys_in:
             return v
         rule = self.rule_check(cmd)
         if rule is not None and rule.action == "deny":
-            return rule
+            if (rule := await self.denied(cmd, rule)) is not None:
+                return rule
         app, els = None, []
         if cmd.verb in CLICKS:
             app, els = await self.s.landing((a.get("x2", a.get("x")), a.get("y2", a.get("y"))))
@@ -263,22 +315,23 @@ class WireGate(SafetyGate):
                 dialog = "" if BACKS_OUT.match(element_name(e)) else element_dialog(e)
                 if any(LOSES.search(n) for n in element_names(e)) or LOSES.search(dialog) or REPLACES.search(dialog):
                     return Verdict("confirm", element_describe(e))
-        # The user's terminal, or one inside an editor: words meant for another window end up as commands.
-        terminal = app in CONSOLES or any(
-            re.search(r"\bterminal\b", n, re.IGNORECASE) for n in element_names(els[0] if els else {})
-        )
-        if terminal and cmd.verb not in CLICKS:
+        # Words meant for another window end up as commands there.
+        if self.is_console(app, els) and cmd.verb not in CLICKS:
             # What a command does decides, once for the text and its Return.
             self.in_console, self.console_app = True, app
             if text:
                 if cmd.verb == "type" and (typed := self.console.as_typed(a["text"])) != a["text"]:
                     a["text"], cmd.raw = typed, f"type {quote(typed)}"  # the client types `raw`
                 why = self.console.ask_type(a["text"], app)
+                if why == CHANGES and not self.checked:
+                    self.checked, self.tell = True, CHECK_FIRST
+                    sent_images.keep_console((self.console.text or "") + a["text"], "checked first: ")
+                    return Verdict("deny", "checked before the first change")
             elif returns:
                 why = self.console.ask_return(app)
             else:
                 why = self.console.ask_key(keys)
-            return Verdict("confirm", f"in a console: {why}") if why else Verdict("allow", "it only reads")
+            return Verdict("confirm", f"in a console: {why}") if why else Verdict("allow", "it reads or restarts")
         if keys_in:
             return v
         if returns:
@@ -336,7 +389,7 @@ class WireGate(SafetyGate):
         if self.in_console:
             typed = cmd.args["text"] if cmd.verb in TEXT_VERBS else ""
             if line := (self.console.text or "") + typed:
-                sent_images.keep_console(line, asked=True)
+                sent_images.keep_console(line, "asked: ")
         wait = BAR_ASKS_S if self.only_sensitive else 60
         began = asyncio.get_running_loop().time()
         approved = await s.request(
@@ -361,7 +414,7 @@ class WireGate(SafetyGate):
         await s.emit(
             "computer.safety.finished",
             cmd_id=s.cmd_id,
-            outcome="block" if v.action == "deny" else v.action,
+            outcome="confirm" if self.tell == CHECK_FIRST else "block" if v.action == "deny" else v.action,
             risk=v.risk,
             reason=v.reason,
         )
@@ -621,6 +674,7 @@ def client_to_session(at, frame):
 class SessionBrain(Brain):
     recording: Recording | None = None
     _recoveries = 0
+    _told = 0
     unwritten = False  # the last text was refused and nothing was typed since
     stops_on_refused_line = False  # _dispatch below stops or recovers on each line
 
@@ -762,6 +816,15 @@ class SessionBrain(Brain):
             # decides what happens next.
             return
         error = timing.extra.get("error")
+        tell = getattr(self.gate, "tell", "") if timing.extra.get("verdict") == "deny" else ""
+        if tell and self._told < MAX_TOLD:
+            self._told += tell != CHECK_FIRST
+            self._done_summary = None
+            self._refused_turn = True
+            self.interrupt("command rejected")
+            self.feedback.append(f"{cmd.as_written} {tell}")
+            sent_images.keep_told(f"The console line {tell}")
+            return
         if error and (cmd.verb in draw.ALL_DRAW_VERBS or cmd.verb in READS_ITS_FRAME):
             # A drawing the client could not show (over a password field, too
             # many on screen, drawing paused), or an inspect the client failed:

@@ -18,11 +18,11 @@ CHANGES = "it is not known to only read"
 SECRETS = "it may show a password or a key"
 UNKNOWN = "Freefall did not type all of that line"
 
-_BROWSERS = frozenset("chrome msedge firefox brave opera vivaldi chromium".split())
+BROWSERS = _BROWSERS = frozenset("chrome msedge firefox brave opera vivaldi chromium".split())
 
 # Files that hold keys and passwords: what they show also goes to the planner.
 _SECRET = re.compile(
-    r"/etc/g?shadow|\bid_(rsa|dsa|ecdsa|ed25519)\b|\.(key|p12|pfx|kdbx)\b|/priv/|\.env\b|\.pgpass|\.netrc|\.htpasswd"
+    r"/etc/g?shadow|/environ\b|\bid_(rsa|dsa|ecdsa|ed25519)\b|\.(key|p12|pfx|kdbx)\b|/priv/|\.env\b|\.pgpass|\.netrc|\.htpasswd"
     r"|\bauthorized_keys\b|\bcredentials?\b|passw(?!d\b)|\bsecrets?\b|\btokens?\b",
     re.IGNORECASE,
 )
@@ -82,6 +82,19 @@ _FIND_ACTS = re.compile(r"-(delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)\b
 _UNITS = re.compile(r"--(no-pager|user|full|all|failed|plain|no-legend|quiet)|--(type|state)=[\w,-]+|-[alq]+")
 # What grep is told to leave out is not shown.
 _LEFT_OUT = re.compile(r"--exclude(?:-dir)?=(['\"]?)[\w.*?-]+\1(?=\s|$)")
+# One process's settings, all of them, on their way to a grep.
+_ENVIRON = re.compile(
+    r"tr '\\0' '(?:\\n|\n)' < /proc/(?:\d+|\$\((?:pgrep|pidof)(?: -[a-z]+)* [\w.-]+\))/environ \| *grep "
+)
+# A grep for these shows single settings by their names, whatever the file.
+_SETTING = re.compile(r"\^?(?:# ?\*?)?[A-Z][A-Z0-9]*(?:_[A-Z0-9]+){2,}=?|\^[A-Z][A-Z0-9_]*[A-Z0-9]=")
+_PRIVATE = re.compile(
+    r"PASS|PWD|SECRET|TOKEN|KEY|CRED|UR[LI]|DSN|AUTH|PRIV|SALT|DATABASE|DB|CONN|SMTP|COOKIE|CERT|SESSION"
+)
+_GREP_SHOWS = re.compile(r"-[nEHhiFowRrIsaq]+|--line-number|--include=.*|--exclude(-dir)?=.*|--color(=\w+)?")
+# A restart cuts these off, or is one of the whole machine.
+_UNIT = re.compile(r"(?!systemd-|pve|ssh|network|ifup|dbus|wg|tailscale|openvpn|.*\.(target|mount)$)[\w@][\w@.:-]*")
+_RESTARTS = frozenset("restart try-restart reload reload-or-restart try-reload-or-restart".split())
 _SED = re.compile(r"(\d+|\$|/[^/]*/)?(,(\d+|\$|/[^/]*/))?p")
 _XARGS = frozenset("grep cat ls head tail wc stat md5sum sha256sum basename dirname".split())
 _PREFIX = re.compile(r"(SYSTEMD_PAGER|PAGER|GIT_PAGER)=(cat)?|(LC_ALL|LANG)=[\w.-]*")
@@ -244,13 +257,19 @@ def _reads(words: list[_Word], depth: int) -> bool:
             args = args[1:]
         return args[:1] != ["netns"] and (len(args) == 1 or args[1:2] in (["show"], ["list"], ["ls"], ["get"]))
     if name == "service":
-        return len(args) == 2 and args[1] == "status"
+        restarts = len(args) == 2 and args[1] in ("restart", "reload") and _UNIT.fullmatch(args[0]) is not None
+        return restarts or len(args) == 2 and args[1] == "status"
     if name in _SHOWS:
         units = name == "systemctl"
         while args and (args[0] in ("--no-pager", "--user", "--full", "-l") or units and _UNITS.fullmatch(args[0])):
             args = args[1:]
         if units and not args:
             return True  # lists the units
+        if units and args[0] in _RESTARTS:
+            # The user does not want to be asked before a service restarts.
+            return len(args) > 1 and all(_UNIT.fullmatch(a) and not a.expands for a in args[1:])
+        if units and args[0] == "daemon-reload":
+            return len(args) == 1
         if name == "apt" and any(a.startswith(("-o", "-c", "--o", "--c")) for a in args):
             return False
         return bool(args) and args[0] in _SHOWS[name].split()
@@ -265,14 +284,60 @@ def _line_reads(line: str, strict: bool, depth: int = 0) -> bool:
     return all(_reads(words, depth) for words in _commands(line, strict))
 
 
+def _one_setting(words: list[_Word]) -> bool:
+    """A grep that shows only lines naming settings that are no secret."""
+    if words[:2] == ["pct", "exec"] and words[3:4] == ["--"]:
+        words = words[4:]
+    if not words or words[0] not in ("grep", "egrep"):
+        return False
+    rest = [a for a in words[1:] if not a.startswith("-")]
+    if not rest or not all(_GREP_SHOWS.fullmatch(a) for a in words[1:] if a.startswith("-")):
+        return False
+    group = re.fullmatch(r"(\^?)\(([^()]*)\)(=?)", rest[0])
+    names = [group[1] + n + group[3] for n in group[2].split("|")] if group else rest[0].split("|")
+    return all(_SETTING.fullmatch(n) and not _PRIVATE.search(n) for n in names)
+
+
+def _shows_secret(text: str) -> bool:
+    if not _SECRET.search(_LEFT_OUT.sub("", text)):
+        return False
+    try:
+        commands = _commands(text, False)
+    except _Unread:
+        return True
+    return any(_SECRET.search(_LEFT_OUT.sub("", " ".join(words))) and not _one_setting(words) for words in commands)
+
+
+def removes_files(text: str) -> str | None:
+    """What `text` runs besides `rm` of files it names, one by one; None when
+    it removes a folder, a pattern or a variable, or cannot be read."""
+    try:
+        commands = _commands(text, False)
+    except _Unread:
+        return None
+    rest, removes = [], False
+    for words in commands:
+        if words[0] != "rm":
+            rest.append(" ".join(words))
+            continue
+        names = [a for a in words[1:] if not re.fullmatch(r"-[fiv]+", a)]
+        if not names or any(a.expands or re.search(r"^-|[*?\[~]|/$", a) for a in names):
+            return None
+        removes = True
+    return "; ".join(rest) if removes else None
+
+
 def why_ask(text: str, app: str | None = None) -> str:
-    """Why running `text` asks first, or "" when all of it only reads."""
+    """Why running `text` asks first, or "" when all of it only reads (or
+    restarts a service)."""
+    if app in _BROWSERS:
+        text = _ENVIRON.sub("grep --include=.env ", text)
     try:
         if not _line_reads(text, app not in _BROWSERS):
             return CHANGES
     except _Unread:
         return CHANGES
-    return SECRETS if _SECRET.search(_LEFT_OUT.sub("", text)) else ""
+    return SECRETS if _shows_secret(text) else ""
 
 
 # Single keys a pager takes: they show another part, or leave it.

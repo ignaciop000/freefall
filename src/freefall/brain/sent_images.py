@@ -62,8 +62,8 @@ def command_lines(text: str) -> list[str]:
     return lines
 
 
-def keep_console(ran: str, asked: bool = False) -> None:
-    """A command the task ran in a console, or asked to run, for `console.txt`,
+def keep_console(ran: str, label: str = "") -> None:
+    """A command the task ran in a console, or wanted to (`label` says why it did not), for `console.txt`,
     at once: the task may end with it. Passwords it names are cut out as far as they show."""
     folder = os.environ.get(ENV)
     if not folder:
@@ -72,7 +72,7 @@ def keep_console(ran: str, asked: bool = False) -> None:
     for line in command_lines(ran):
         kept = _ASSIGNS.sub(r"\1[redacted]", redact(line)) if _KNOWN.match(line) else f"[{len(line)} chars]"
         kept = kept.replace("\n", "\\n").replace("\t", "\\t")
-        lines.append(f"{time.strftime('%H:%M:%S')} {'asked: ' if asked else ''}{kept}\n")
+        lines.append(f"{time.strftime('%H:%M:%S')} {label}{kept}\n")
     try:
         Path(folder).mkdir(mode=0o700, parents=True, exist_ok=True)
         with Path(folder, "console.txt").open("a", encoding="utf-8") as f:

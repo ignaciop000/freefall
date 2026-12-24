@@ -1666,6 +1666,7 @@ class Brain:
             await self.gate.finalize(cmd, Verdict("deny", "already open"))
             timing.dispatched_t = self.clock.now()
             timing.extra["verdict"] = "deny"
+            timing.extra["skipped"] = True  # the task goes on
             if self._turn_actions and self._turn_actions[-1] == cmd.as_written:
                 self._turn_actions.pop()  # it never ran
             self._not_run(cmd)

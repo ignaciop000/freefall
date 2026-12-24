@@ -134,9 +134,10 @@ def test_without_it_every_return_still_asks():
     assert outcome("press return", [field("Editor de texto", "document")], only=False) == "asks"
 
 
-def test_words_meant_for_another_window_ask_in_a_console():
+def test_words_meant_for_another_window_ask_in_a_console(monkeypatch):
     # The task said "open clarin.com" and the words went to the terminal in front.
     line = 'type "clarin.com"'
+    monkeypatch.setattr("freefall.server.dispatch.CHANGES", "")  # held back once first: test_bar_console.py
     assert outcome(line, [field("Terminal", "document")], app="windowsterminal") == "asks"
     assert outcome(line, [field("Terminal input")], app="code") == "asks"
     assert outcome(line, [field("Address and search bar")], app="chrome") == "allow"

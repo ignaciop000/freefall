@@ -1,6 +1,7 @@
 """The Windows bar in a console: what only reads runs, a change asks once."""
 
 import asyncio
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -14,6 +15,9 @@ from freefall.server.console import SECRETS, UNKNOWN, ConsoleLine, why_ask
 from freefall.server.dispatch import BAR_ASKS_S, WireGate
 from freefall.server.session import Session
 from brain_host import as_brain_host
+from freefall.providers.fake import FakeProvider
+from test_elements import client
+from test_server import frame, send
 
 IN = "pct exec 124 -- sh -lc "
 
@@ -40,6 +44,11 @@ IN = "pct exec 124 -- sh -lc "
         "command -v podman; command -v docker; systemctl --no-pager --type=service --all | grep -i scanopy",
         "systemctl cat a b; printf '\n--- env refs ---\n'; grep -R --exclude='*secret*' --exclude='*.db' 'X_IP' /etc /opt 2>/dev/null | head -80",
         "systemctl --failed",
+        "systemctl daemon-reload && systemctl restart scanopy-daemon caddy.service && systemctl is-active caddy",
+        "service caddy restart",
+        "grep -n '^SCANOPY_CLIENT_IP_SOURCE' /opt/scanopy/.env || true",
+        "grep -nE '^(APP_LOG_LEVEL|APP_BIND_ADDRESS)=' /opt/x/.env",
+        "tr '\\0' '\\n' < /proc/$(pgrep -xo scanopy-server)/environ | grep '^SCANOPY_CLIENT_IP_SOURCE=' || true",
         IN + "'ls\npwd'",
         "",
     ],
@@ -82,8 +91,18 @@ def test_reading_does_not_ask(line):
         "sed -n 'w /etc/x' y",
         "awk 'BEGIN{system(\"rm x\")}'",
         "awk '{print > \"x\"}' y",
-        "systemctl restart scanopy-daemon",
-        "systemctl daemon-reload",
+        "systemctl restart ssh",
+        "systemctl restart pveproxy",
+        "systemctl restart reboot.target",
+        "systemctl restart systemd-poweroff",
+        "systemctl restart '*'",
+        "systemctl restart $X",
+        "systemctl stop caddy",
+        "systemctl start caddy",
+        "systemctl restart a; rm x",
+        "systemctl restart",
+        "service ssh restart",
+        "service caddy stop",
         IN + "'printf x > /etc/y; systemctl restart z'",
         IN + '"rm x"',
         'sh -c "$X"',
@@ -151,11 +170,20 @@ def test_a_file_with_passwords_asks():
         "cat '--exclude=' /etc/shadow ''",
         "cat '--exclude=';cat /etc/shadow;echo ''",
         "cat --exclude=a /x/.env",
+        "grep -nE '^(SCANOPY_CLIENT_IP_SOURCE|SCANOPY_)' /opt/x/.env",
+        "grep SCANOPY /opt/x/.env",
+        "grep SCANOPY_DATABASE_URL /opt/x/.env",
+        "grep APP_ADMIN_PASSWORD /opt/x/.env",
+        "grep -v APP_LOG_LEVEL /opt/x/.env",
+        "grep -A9 APP_LOG_LEVEL /opt/x/.env",
+        "grep APP_LOG_LEVEL /opt/x/.env; cat /opt/x/.env",
+        "cat /proc/1/environ",
+        "tr '\\0' '\\n' < /proc/1/environ | grep _",
     ):
         assert why_ask(line, "chrome") == SECRETS
 
 
-def run(monkeypatch, *lines, answer=True, app="chrome", title="Terminal input", sent=None):
+def run(monkeypatch, *lines, answer=True, app="chrome", title="Terminal input", sent=None, checked=True):
     """The questions a series of lines asks, in one task."""
     as_brain_host(monkeypatch, "windows")
     asked = []
@@ -180,6 +208,7 @@ def run(monkeypatch, *lines, answer=True, app="chrome", title="Terminal input", 
 
     async def go():
         gate = WireGate(s, LocalDecider())
+        gate.checked = checked
         out = []
         for line in lines:
             cmd = parse_line(line)
@@ -223,18 +252,102 @@ def test_tabs_and_line_breaks_inside_quotes_do_not_ask(monkeypatch):
         "press return",
         r'''type "systemctl cat a; printf '\n--- env ---\n'; grep -R --exclude='*secret*' X /etc | head -80"''',
         "press return",
-        'type "systemctl restart a"',
+        'type "systemctl stop a"',
         "press return",
         sent=sent,
     )[1]
     # What the client gets is what was checked: a backslash and a t, no Tab key.
     assert parse_line(sent[1]).args["text"] == r"docker ps --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}'"
     assert sent[3].count(r"\n") == 2
-    assert len(asked) == 1 and "restart" in asked[0]
+    assert len(asked) == 1 and "stop" in asked[0]
     line = ConsoleLine()
     assert line.as_typed("echo 'a\tb'\tc") == "echo 'a\\tb'\tc"
     # The same text in a field that is no console still asks.
     assert run(monkeypatch, r'type "a\tpassword b"', title="Name")[1]
+
+
+def test_removing_a_named_file_asks_and_the_rest_stays_refused(monkeypatch):
+    actions, asked = run(monkeypatch, 'type "rm -f /etc/x.d/a.conf && systemctl daemon-reload"', "press return")
+    assert actions == ["allow", "allow"] and len(asked) == 1
+    for line in ("rm -rf /tmp/x", "rm -r x", "rm /tmp/*", "rm $X", "rm x; shutdown now", "rm x; rm -rf y", "sudo rm x"):
+        assert run(monkeypatch, f'type "{line}"') == (["deny"], []), line
+    assert run(monkeypatch, 'type "rm x"', app="windowsterminal") == (["deny"], [])
+    assert run(monkeypatch, 'type "rm x"', title="Name") == (["deny"], [])
+    assert run(monkeypatch, 'type "rm x"', answer=False)[0] == ["deny"]
+
+
+def test_the_first_change_is_checked_once(monkeypatch):
+    line = 'type "echo A=1 >> /etc/x"'
+    actions, asked = run(monkeypatch, 'type "ls"', "press return", line, line, "press return", checked=False)
+    assert actions == ["allow", "allow", "deny", "allow", "allow"] and len(asked) == 1
+
+
+async def bar_task(monkeypatch, script):
+    """One task of the bar with the brain the app runs: what ran, what was
+    asked, what the planner was told, and how it ended."""
+    planner, told = FakeProvider(script=script), []
+    stream = planner.stream
+
+    def seen(messages, images, **kw):
+        told.append(messages[-1].content)
+        return stream(messages, images=images, **kw)
+
+    planner.stream = seen
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+    monkeypatch.setattr("freefall.brain.loop.ARRIVE_QUIET_S", 0.01)
+    as_brain_host(monkeypatch, "windows")
+    init = WireGate.__init__
+
+    def bar_gate(self, *a, **k):  # a scripted planner may not run in Drive
+        init(self, *a, **k)
+        self.only_sensitive = True
+
+    monkeypatch.setattr(WireGate, "__init__", bar_gate)
+    ran, asked, seq = [], [], 17
+    async with client(decider="local", platform="windows") as (ws, s):
+        s.only_sensitive = True
+        await send(ws, "input.text.append", text="corregí el warning")
+        async with asyncio.timeout(20):
+            while True:
+                event = json.loads(await ws.recv())
+                kind, data = event["type"], event["data"]
+                if kind == "ax.query":
+                    found = [] if data.get("tabs") else [{"role": "field", "title": "Terminal input"}]
+                    await send(ws, "ax.result", query_id=data["query_id"], app="chrome", elements=found)
+                elif kind == "computer.commands":
+                    for c in data["cmds"]:
+                        ran += [c["line"]] * (not c["line"].startswith("done"))
+                        await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+                elif kind == "confirm.request":
+                    asked.append(data["summary"])
+                    await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=True)
+                elif kind == "task.updated" and data.get("state") in ("done", "failed", "stopped", "cancelled"):
+                    return ran, asked, told, data["state"]
+                if kind in ("computer.commands", "computer.safety.finished"):
+                    seq += 1
+                    await ws.send(frame(seq=seq))
+                    await send(ws, "media.frame.meta", seq=seq, display=7)
+
+
+def test_a_line_held_back_or_refused_does_not_end_the_task(monkeypatch):
+    change = 'type "echo A=1 >> /etc/x"\npress return\n'
+    script = [change, 'type "rm -rf /tmp/x"\npress return\n', change, 'done "Listo."\n']
+    ran, asked, told, state = asyncio.run(bar_task(monkeypatch, script))
+    assert ran == ['type "echo A=1 >> /etc/x"', "press return"], "nothing after a line that did not run"
+    assert len(asked) == 1 and state == "done"
+    assert "check it once" in told[1] and "never runs text like that" in told[2]
+
+
+def test_a_page_not_opened_again_does_not_end_the_task(monkeypatch):
+    answers = iter(["it is open in its tab"])
+
+    async def open_already(self, cmd):
+        return next(answers, "") if cmd.verb == "click" else ""
+
+    monkeypatch.setattr("freefall.brain.loop.Brain._already_open", open_already)
+    script = ["click 5 5\npress return\n", 'done "Listo."\n']
+    ran, asked, told, state = asyncio.run(bar_task(monkeypatch, script))
+    assert (ran, asked, state) == ([], [], "done") and "it is open in its tab" in told[1]
 
 
 def test_a_command_it_asked_for_is_in_the_record(tmp_path, monkeypatch):
