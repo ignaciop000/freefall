@@ -425,6 +425,11 @@ impl<T: Transport> Client<T> {
             region: private.then_some(plan.region),
             windows: plan.windows,
             captured: Some(captured),
+            front_title: if self.names_landings() {
+                self.b.ax.front_title().map(|t| t.chars().take(200).collect())
+            } else {
+                None
+            },
         };
         self.send(ev::FRAME_META, &meta)?;
         self.frames.push_back((

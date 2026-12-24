@@ -16,7 +16,7 @@ from ..types import Frame
 SIDE = 128  # the screen as SIDE x SIDE grey cells
 CELL_DIFF = 24  # grey levels (0-255) that make a cell another one
 SAME_CELLS = 48  # the pointer, a clock or a highlighted tab change fewer
-SAME_POINT = 12  # pixels between two clicks on the same thing
+SAME_POINT = 24  # pixels between two clicks on the same thing, such as a browser tab
 KEEP = 60
 
 # Turns in circles, of the last so many: a popup or a slightly other step now

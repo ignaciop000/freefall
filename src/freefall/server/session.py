@@ -778,6 +778,9 @@ class Session:
                         # When the pixels were captured (client clock). Only a
                         # real time at or before the frame's own `ts` counts:
                         # _settle trusts it to place the frame after an input.
+                        title = d.get("front_title")
+                        if self.only_sensitive and isinstance(title, str) and title.strip():
+                            f.meta["front_title"] = " ".join(title.split())[:200]
                         cap = d.get("captured")
                         ts = f.meta.get("client_ts")
                         if (

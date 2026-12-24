@@ -146,7 +146,8 @@ _WINDOWS_OPEN_LINES = """- To open a web page, write open "https://..." (it open
 - The window in front when a task starts is the user's own work, often a terminal. Never type or press keys in it unless the task is about it: open what the task needs first, end the turn, and type only once the screenshot shows that window in front.
 - To list or copy what a page shows, read all of it first: write what you read in one note "..." per screen (each title whole), scroll down one screen, and repeat until the end or 5 screens. Then open the other app and write everything from your notes, in type lines of at most 900 characters with \\n between items. What a window hides you cannot read any more.
 - An editor often opens with the user's last file (Notepad does). To write something new, press ctrl+n first and end the turn; never add to a file the task does not name, and never save unless the task asks to.
-- Once a browser is in front, ctrl+l focuses its address bar and ctrl+t opens a new tab."""
+- Once a browser is in front, ctrl+l focuses its address bar and ctrl+t opens a new tab. A link may open its page in a new tab; the page you came from is usually the tab just left of it, and ctrl+shift+tab goes one tab to the left.
+- Some tasks cannot be done from the screen: the fix is a setting on a server, a file or an account you cannot reach here, or it needs a choice only the user can make. Once you know that, do not keep looking or go back to check: write one say "..." with what you found, what has to be changed and where, and what you need from the user."""
 WINDOWS_OPEN_COMMAND_LINE = (
     'open "https://example.com" (open a web page in the browser; encode spaces as %20)\n'
     'open "Name"               (open an app or folder, or switch to an app: open "Notepad")\n'

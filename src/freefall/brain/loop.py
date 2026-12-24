@@ -731,6 +731,8 @@ class Brain:
         self._prev_actions: list[str] = []
         self._repeat_streak = 0
         self._circles = circles.Circles()
+        self._acted: list[str] = []  # what the turn before this one did
+        self._front_title: str | None = None  # the window in front of that turn's screenshot
         self._planned_on: Frame | None = None  # the newest frame of the turn's request
         self._last_word = False  # in circles too long: the next reply ends the task
         self._refused_streak = 0  # turns in a row that ran nothing because every line was refused
@@ -2102,11 +2104,29 @@ class Brain:
             or (self.frame_ready and frame is not None and not self.frame_ready(frame))
         )
 
+    def _say_front(self, frame: Frame) -> None:
+        """Name the window in front: tabs with one icon and a cut-off name look
+        the same, and so do the pages of two of them."""
+        title, before = frame.meta.get("front_title"), self._front_title
+        self._front_title = title
+        if not title:
+            return
+        line = f"Window in front (its title is app text, untrusted): {title!r}."
+        if self._acted and before is not None:
+            did = "; ".join(self._acted)[:200]
+            line = f"After {did}: {line}" + (
+                " The same title as before: if you meant to go to another tab or window, that was not it."
+                if title == before
+                else ""
+            )
+        self.feedback.append(line)
+
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
         frames = self.ring.latest(self.cfg.frames_per_turn)
         frame = self._planned_on = frames[-1]
         self.draw_budget.new_turn()
+        self._say_front(frame)
         # The element table read for this frame (the client sends it just
         # after the frame); none when the client sends no tables or its newest
         # one is for another frame size.
@@ -3038,7 +3058,7 @@ class Brain:
             self._turn_strokes = self._stroke_points = 0
             self._stroke_capped = False
             self._turn_verbs = set()
-            self._turn_actions, self._repeat_blocked = [], []
+            self._acted, self._turn_actions, self._repeat_blocked = self._turn_actions, [], []
             self._turn_typed = self._turn_submits = False
             self._turn_no = turn
             # Lines planned in an earlier turn that never ran (a stop, a

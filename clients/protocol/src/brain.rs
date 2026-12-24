@@ -209,6 +209,9 @@ pub struct FrameMeta {
     /// command result's `at` (never later than `ts`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub captured: Option<f64>,
+    /// The title of the window in front, for the planner in whole-screen Drive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub front_title: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

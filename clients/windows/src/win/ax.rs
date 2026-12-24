@@ -247,6 +247,10 @@ impl Accessibility for WinAx {
         Ok(self.last.iter().map(|e| uia::to_ax(e, &start)).collect())
     }
 
+    fn front_title(&self) -> Option<String> {
+        probe::front_title()
+    }
+
     fn front(&self) -> Option<TargetBinding> {
         // SAFETY: a plain read; a null window yields no process below.
         let (pid, _) = probe::owner_of(unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() });

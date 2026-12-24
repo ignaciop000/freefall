@@ -59,6 +59,11 @@ pub trait Accessibility {
     fn front(&self) -> Option<TargetBinding> {
         None
     }
+    /// The title of the window in front, sent to the planner in whole-screen
+    /// Drive: browser tabs look alike in a screenshot. None (the default): unknown.
+    fn front_title(&self) -> Option<String> {
+        None
+    }
     /// Whole-screen Drive: what a click at `at` (global points) or, with
     /// None, a key lands on in whatever app is there: the app's name, then the
     /// element and the control around it, by role and name only. For the

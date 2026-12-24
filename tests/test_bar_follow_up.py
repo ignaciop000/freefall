@@ -44,6 +44,30 @@ def test_two_tabs_back_and_forth_are_circles():
     assert turns[:4] == [None] * 4 and told[0] is WARNING and LAST_WORD in told
 
 
+def test_two_clicks_on_one_tab_are_the_same_step():
+    # Real case, 2026-12-24: three tabs of the same page, each hit in another spot.
+    c = Circles()
+    clicks = [1234, 1219, 1342, 1220, 1359, 1201, 1342, 1208]
+    told = [c.turn(picture(0, (x % 1200, 20)), [f"click {x} 25 left"]) for x in clicks]
+    assert WARNING in told
+
+
+def test_the_planner_is_told_which_window_a_click_led_to(monkeypatch):
+    as_brain_host(monkeypatch, "macos")
+    brain, _ = guide_brain([])
+
+    def said(title, acted):
+        brain.feedback, brain._acted = [], acted
+        brain._say_front(Frame(b"", 9, 9, 0.1, meta={"front_title": title} if title else {}))
+        return " ".join(brain.feedback)
+
+    assert said("Scanopy", []).startswith("Window in front") and "'Scanopy'" in said("Scanopy", [])
+    first = said("Docs", ["click 1581 403"])
+    assert "After click 1581 403" in first and "'Docs'" in first and "same title" not in first
+    assert "that was not it" in said("Docs", ["click 1219 25"])
+    assert said(None, ["click 1 1"]) == ""
+
+
 @pytest.mark.parametrize(
     "screens,steps",
     [
