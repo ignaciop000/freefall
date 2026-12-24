@@ -1069,6 +1069,7 @@ class Session:
         )
         if planning and self.only_sensitive and self.mode == "drive":
             b.browser_tabs = self.browser_tabs
+            b.landing = self.landing
         if planning and not self.local and self.mode == "background" and resolve_platform(self.platform) == "macos":
             b.hints.append(BACKGROUND_HINT)
         if planning and self.draw_notes:

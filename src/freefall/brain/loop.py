@@ -239,6 +239,10 @@ def sends_keys(cmd: Command) -> bool:
     return cmd.verb == "hold" and cmd.args.get("key") != "mouse"
 
 
+# After the window in front changed: no new frame for this long, or this long in all.
+ARRIVE_QUIET_S, ARRIVE_MAX_S = 0.7, 2.0
+
+
 @dataclass
 class BrainConfig:
     max_turns: int = 6
@@ -737,6 +741,15 @@ class Brain:
         # The screen the task began on: a request holds only the newest one.
         self._start: Frame | None = None
         self._away = False  # another window or tab is in front now
+        self._seen: Frame | None = None  # the screen of the last turn
+        self._left: Frame | None = None  # the last other page, as it was left
+        # What a click lands on, (app, elements), when the client can tell.
+        self.landing: Callable | None = None
+        self._tabs: list = []
+        self._clicked: tuple | None = None  # this turn's last click: (title, x, y, name)
+        self._links: list[tuple] = []  # clicks that opened a new tab: (title, x, y, name, its title)
+        self._reopens = 0
+        self._reopened = False  # the rest of the turn was written for a page that is not in front
         self._reviewed = False
         self._acted: list[str] = []  # what the turn before this one did
         self._front_title: str | None = None  # the window in front of that turn's screenshot
@@ -1647,6 +1660,26 @@ class Brain:
             self._log("repeat_skipped", line=cmd.raw)
             self._finish_timing(timing)
             return
+        if self._reopened and cmd.verb in MUTATING or (why := await self._already_open(cmd)):
+            if assessment is not None:
+                assessment.cancel()
+            await self.gate.finalize(cmd, Verdict("deny", "already open"))
+            timing.dispatched_t = self.clock.now()
+            timing.extra["verdict"] = "deny"
+            if self._turn_actions and self._turn_actions[-1] == cmd.as_written:
+                self._turn_actions.pop()  # it never ran
+            self._not_run(cmd)
+            if self._reopened:
+                why = "the page it was for is not in front"
+            else:
+                self._reopened = True
+                self._reopens += 1
+                self.feedback.append(f"{cmd.as_written} was not run: {why}")
+                sent_images.keep_told(f"{cmd.as_written} was not run: {why}")
+            self.confirmed.append(f"{cmd.as_written} (skipped: {why})")
+            self._log("already_open", line=cmd.verb)
+            self._finish_timing(timing)
+            return
         self._showed = True
         if cmd.verb == "inspect":
             self._inspected = True
@@ -2126,11 +2159,73 @@ class Brain:
                 if title == before
                 else ""
             )
+        if self._clicked and before and title != before and len(tabs) > len(self._tabs) > 0:
+            self._links.append((*self._clicked, title))
+        self._clicked, self._tabs = None, list(tabs)
+        opened = dict.fromkeys(
+            f"{name!r} opened {there!r}" for t, _, _, name, there in self._links if t == title and name
+        )
+        if opened:
+            line += f" You already followed from here: {'; '.join(opened)}."
         self._tab_points = [(x, y) for _, x, y, _ in tabs]
         if len(tabs) > 1:
             line += self._tab_list(tabs, frame)
         self.feedback.append(line)
         sent_images.keep_told(line)
+
+    async def _already_open(self, cmd: Command) -> str:
+        """Why a click is not worth making, or "": earlier in this task the same
+        link opened a new tab, and that page is still there."""
+        if self.landing is None or cmd.verb != "click" or cmd.args.get("button", "left") != "left":
+            return ""
+        try:
+            _, els = await self.landing((cmd.args["x"], cmd.args["y"]))
+        except Exception:
+            return ""
+        name = next((n for e in els for n in element_names(e) if n), "")
+        x, y, here = cmd.args["x"], cmd.args["y"], self._front_title
+        self._clicked = (here, x, y, name)
+        for title, x0, y0, link, there in self._links:
+            if (title, link) != (here, name) or max(abs(x - x0), abs(y - y0)) > circles.SAME_POINT:
+                continue
+            tab = next((t for t in self._tabs if there.startswith(t[0]) and not t[3]), None)
+            if tab is not None:
+                return (
+                    f"{name!r} already opened {there!r}, and it is still open in its tab at {tab[1]} {tab[2]}. "
+                    "You have read it: go on with what it said, or with the next item of the task."
+                )
+        return ""
+
+    async def _arrived(self) -> None:
+        """A window's title changes before its picture does. After a change
+        wait until no new frame comes for a moment."""
+        until = self.clock.now() + ARRIVE_MAX_S
+        while (frame := self.ring.newest()) is not None and self.clock.now() < until:
+            title = frame.meta.get("front_title")
+            if not title or self._front_title is None or title == self._front_title:
+                return
+            if not await self.ring.wait_for(lambda f, seq=frame.seq: f.seq > seq, ARRIVE_QUIET_S):
+                return
+
+    def _add_left(self, frame: Frame, screens: int) -> None:
+        """Send the last screen of the page it came from: back at the list of
+        links, what a link's page said is only there."""
+        title, seen = frame.meta.get("front_title"), self._seen
+        self._seen = frame if title else None
+        if not title or self._start is None:
+            return
+        start = self._start.meta["front_title"]
+        if seen is not None and seen.meta["front_title"] not in (title, start):
+            self._left = replace(seen, label=sent_images.LEFT)
+        if self._left is None or self._left.meta["front_title"] in (title, start):
+            return
+        self.extra_images.append(self._left)
+        told = (
+            f"Image {screens + len(self.extra_images)} is the last screen of {self._left.meta['front_title']!r}, where "
+            "you were before: read it there instead of opening it again. It is not the screen now."
+        )
+        self.feedback.append(told)
+        sent_images.keep_told(told)
 
     def _add_start(self, frame: Frame, screens: int) -> None:
         """Send the screen the task began on again once another window is in
@@ -2189,6 +2284,7 @@ class Brain:
 
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
+        await self._arrived()
         frames = self.ring.latest(self.cfg.frames_per_turn)
         frame = self._planned_on = frames[-1]
         self.draw_budget.new_turn()
@@ -2224,6 +2320,7 @@ class Brain:
                 f"Zooms from the previous turn use pixel bounds (left, top, right, bottom). {zooms}."
             )
         self._add_start(frame, len(frames))
+        self._add_left(frame, len(frames))
         cursor_px = self._cursor_px(frame)
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
         parts = dict(
@@ -3126,6 +3223,7 @@ class Brain:
             self._stroke_capped = False
             self._turn_verbs = set()
             self._acted, self._turn_actions, self._repeat_blocked = self._turn_actions, [], []
+            self._reopened = False
             self._turn_typed = self._turn_submits = False
             self._turn_no = turn
             # Lines planned in an earlier turn that never ran (a stop, a
@@ -3341,6 +3439,8 @@ class Brain:
                 break
             if self.cfg.circles:
                 told = self._circles.turn(self._planned_on, self._turn_actions, self._tab_points)
+                if self._reopened and self._reopens >= 3:
+                    told = circles.LAST_WORD
                 if told:
                     self._last_word = told is circles.LAST_WORD
                     self.feedback.append(told)

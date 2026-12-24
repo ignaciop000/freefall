@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image, ImageDraw
 
+from freefall.brain import sent_images
 from freefall.brain.circles import LAST_WORD, WARNING, Circles
 from freefall.config import Config
 from freefall.server.dispatch import WireGate
@@ -182,6 +183,54 @@ def test_away_from_where_it_began_it_still_sees_that_screen_and_checks_its_answe
     assert [len(images) for _, images in sent] == [1, 2, 2]
     assert sent[1][1][1].jpeg == sent[0][1][0].jpeg and "Image 2 is the screen when the task began" in sent[1][0]
     assert "You answered 'No veo warnings.'" in sent[2][0]
+
+
+def docs_brain(monkeypatch, replies, titles, tabs_from=1):
+    brain, sent = away_brain(monkeypatch, replies, titles)
+    monkeypatch.setattr("freefall.brain.loop.ARRIVE_QUIET_S", 0.01)
+
+    async def landing(at=None):
+        return "chrome", [{"role": "link", "title": "How to fix" if at[1] > 100 else "Scanopy"}]
+
+    async def tabs():
+        here = brain.ring.newest().meta["front_title"]
+        names = ["Scanopy", "Docs"] if len(sent) >= tabs_from else ["Scanopy", "Otra"]
+        return [(n, 600 + 100 * i, 26, here.startswith(n)) for i, n in enumerate(names + ["X"] * (len(sent) >= 1))]
+
+    brain.landing, brain.browser_tabs = landing, tabs
+    return brain, sent
+
+
+def test_back_from_a_page_it_still_has_it_and_does_not_open_it_again(monkeypatch):
+    # Real case, 2026-12-24: "How to fix" three times, the same page each time.
+    replies = ["click 900 404\n", "click 600 26\n", "click 905 402\nscroll 700 400 0 500\n", 'say "Son dos."\n']
+    brain, sent = docs_brain(monkeypatch, replies, ["Scanopy - Chrome", "Docs - Chrome", "Scanopy - Chrome"])
+    result = asyncio.run(brain.run("corregí estos warnings"))
+    assert (result.status, result.summary) == ("asked", "Son dos.")
+    assert [i.label for i in sent[1][1]] == ["", sent_images.START]
+    assert [i.label for i in sent[2][1]] == ["", sent_images.LEFT]
+    assert sent[2][1][1].jpeg == sent[1][1][0].jpeg
+    assert "'How to fix' opened 'Docs - Chrome'" in sent[2][0]
+    assert "was not run: 'How to fix' already opened 'Docs - Chrome'" in sent[3][0] and "at 700 26" in sent[3][0]
+    ran = " ".join(brain.confirmed)
+    assert "scroll 700 400 0 500 (skipped" in ran and "click 600 26 (skipped" not in ran
+
+
+def test_a_picture_older_than_its_title_is_not_planned_on(monkeypatch):
+    brain, sent = docs_brain(monkeypatch, ["click 900 404\n", 'say "Listo."\n', 'say "Listo."\n'], ["Scanopy", "Docs"])
+    monkeypatch.setattr("freefall.brain.loop.ARRIVE_QUIET_S", 0.4)
+    late = picture(5).jpeg
+
+    async def go():
+        task = asyncio.create_task(brain.run("corregí esto"))
+        while len(sent) < 1:
+            await asyncio.sleep(0.005)
+        await asyncio.sleep(0.15)
+        brain.ring.push(Frame(late, 1280, 720, 3.0, meta={"front_title": "Docs"}))
+        return await task
+
+    asyncio.run(go())
+    assert sent[1][1][0].jpeg == late
 
 
 def test_an_answer_on_the_same_screen_is_final_at_once(monkeypatch):

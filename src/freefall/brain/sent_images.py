@@ -17,6 +17,7 @@ from ..types import Frame
 
 ENV = "FREEFALL_KEEP_IMAGES"
 START = "the screen when the task began"  # Frame.label
+LEFT = "the page before this one"
 _requests = itertools.count(1)
 _told: list[str] = []
 
@@ -69,8 +70,8 @@ def keep(images: Sequence[Frame]) -> None:
     try:
         Path(folder).mkdir(mode=0o700, parents=True, exist_ok=True)
         for image in images:
-            if image.label == START:
-                name = "start"
+            if image.label in (START, LEFT):
+                name = "start" if image.label == START else "before"
             elif image.label:
                 zooms += 1
                 name = f"zoom-{zooms}"
