@@ -174,3 +174,24 @@ def test_a_document_of_the_users_is_neither_cleared_nor_written_in_unasked():
     assert run("press ctrl+a", "press right", "press backspace") == ["allow", "allow", "allow"]
     assert run('type "hola"', filled=True) == ["confirm"]
     assert run("press ctrl+n", 'type "hola"', filled=True) == ["allow", "allow"]
+
+
+def test_done_does_not_count_while_the_text_was_refused():
+    from freefall.server.dispatch import SessionBrain
+
+    brain = SessionBrain.__new__(SessionBrain)
+    brain._opened = None
+    assert brain._app_check() is None
+    brain.unwritten = True
+    assert "refused" in brain._app_check()
+
+
+def test_the_bars_tasks_get_more_turns_unless_the_user_set_a_limit():
+    from freefall.server.session import BAR_MAX_SECONDS, BAR_MAX_TURNS, Session
+
+    def limits(only=True, **cfg):
+        return Session.limits(SimpleNamespace(cfg=Config(**cfg), mode="drive", only_sensitive=only))
+
+    assert limits() == (BAR_MAX_TURNS, BAR_MAX_SECONDS)
+    assert limits(max_turns=3, max_seconds=60.0) == (3, 60.0)
+    assert limits(only=False) == (Config().turns_for("drive"), Config().max_seconds)

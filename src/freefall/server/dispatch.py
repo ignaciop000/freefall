@@ -564,7 +564,13 @@ def client_to_session(at, frame):
 class SessionBrain(Brain):
     recording: Recording | None = None
     _recoveries = 0
+    unwritten = False  # the last text was refused and nothing was typed since
     stops_on_refused_line = False  # _dispatch below stops or recovers on each line
+
+    def _app_check(self):
+        if self.unwritten:
+            return "the last text was refused and is not in any document yet"
+        return super()._app_check()
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -718,14 +724,17 @@ class SessionBrain(Brain):
                 # planner why and let it try another way on the next turn.
                 self._recoveries += 1
                 if error == "filled_document":
-                    self.gate.filled_document = True
-                self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
+                    self.gate.filled_document = self.unwritten = True
+                line = f"type ({len(cmd.args['text'])} characters)" if cmd.verb == "type" else cmd.raw
+                self.feedback.append(f"{line} did not run ({error.split(':')[0]}): {hint}")
             else:
                 self.killswitch.trigger(timing.extra.get("stop_reason") or "command failed or denied")
         elif cmd.verb == "note":
             await s.publish_tasks()
         elif cmd.verb in MUTATING:
             self._recoveries = 0
+            if cmd.verb in TEXT_VERBS:
+                self.unwritten = False
             if self.recording is not None and timing.extra.get("verdict") in ("allow", "confirm"):
                 hit = None
                 if cmd.verb in COORD_VERBS:

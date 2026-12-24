@@ -262,6 +262,9 @@ LIVE_TOOL_STOP_WAIT_S = 2.0
 MAX_TALK_S = 120
 
 
+BAR_MAX_TURNS, BAR_MAX_SECONDS = 40, 420.0
+
+
 class Session:
     def __init__(self, cfg, ws=None, task_ids=None):
         self.ws = ws
@@ -1020,8 +1023,8 @@ class Session:
             frame_ready=lambda f: self.frame_hold(f) is None and (self.fresh_after is None or f.t > self.fresh_after),
             config=BrainConfig(
                 dry_run=self.mode == "dry-run",
-                max_turns=cfg.turns_for(self.mode),
-                max_seconds=cfg.max_seconds,
+                max_turns=self.limits()[0],
+                max_seconds=self.limits()[1],
                 max_tokens=cfg.max_tokens,
                 frames_per_turn=cfg.frames_per_turn,
                 app_response_timeout_s=cfg.app_response_timeout_s,
@@ -1236,12 +1239,22 @@ class Session:
             await self.label("Listening")
             await self.publish_tasks()
 
+    def limits(self):
+        """(turns, seconds) of one task. The Windows bar's tasks go through
+        several apps, and a plan through Codex takes 5 to 15 s a turn: 10
+        turns ended a list half way. A limit the user set stays."""
+        turns, seconds = self.cfg.turns_for(self.mode), self.cfg.max_seconds
+        if self.only_sensitive and self.mode == "drive":
+            turns = turns if self.cfg.max_turns > 0 else BAR_MAX_TURNS
+            seconds = seconds if seconds != type(self.cfg).max_seconds else BAR_MAX_SECONDS
+        return turns, seconds
+
     async def plan(self, b, t, routine=None):
         candidate = None
         try:
             await self.publish_tasks()
             await self.label("Thinking")
-            async with asyncio.timeout(self.cfg.max_seconds):
+            async with asyncio.timeout(self.limits()[1]):
                 await self.fresh(allow_held=True)
                 self.planning = b
                 try:

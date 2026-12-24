@@ -187,6 +187,9 @@ pub fn typed(text: &str) -> Vec<Typed> {
 /// line over 1,000 characters (`WINDOWS_DRIVE_TYPE_CHARS` in `dispatch.py`), so
 /// a line takes at most about 15 s, inside its 30 s wait for the command.
 pub const TYPE_GAP_MS: u64 = 15;
+/// Between the keys of a shortcut. Sent in one burst, Windows 11 Notepad can
+/// miss that Ctrl is down: Ctrl+A wrote an `a` into the text.
+pub const CHORD_GAP_MS: u64 = 25;
 
 pub const ES_MULTILINE: u32 = 0x0004;
 const ES_PASSWORD: u32 = 0x0020;
@@ -222,8 +225,15 @@ pub fn insertable(text: &str, style: u32) -> Option<String> {
 pub fn pace_typing(events: &[PlannedEvent]) -> (Vec<PlannedEvent>, Vec<bool>) {
     let mut out = Vec::with_capacity(events.len());
     let mut gap = Vec::with_capacity(events.len());
-    for e in events {
+    let key = |e: &PlannedEvent| matches!(e, PlannedEvent::KeyDown { .. } | PlannedEvent::KeyUp { .. });
+    let downs = |e: &&PlannedEvent| matches!(e, PlannedEvent::KeyDown { .. });
+    let chord = events.iter().filter(downs).count() > 1;
+    for (i, e) in events.iter().enumerate() {
         let PlannedEvent::Unicode { text } = e else {
+            if chord && i > 0 && key(e) && key(&events[i - 1]) {
+                out.push(PlannedEvent::Sleep { ms: CHORD_GAP_MS });
+                gap.push(false);
+            }
             out.push(e.clone());
             gap.push(false);
             continue;
@@ -663,6 +673,20 @@ pub fn records_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_keys_of_a_shortcut_go_one_after_the_other() {
+        let key = |down: bool, k: &str| match down {
+            true => PlannedEvent::KeyDown { key: k.into() },
+            false => PlannedEvent::KeyUp { key: k.into() },
+        };
+        let gap = PlannedEvent::Sleep { ms: CHORD_GAP_MS };
+        let [cd, ad, au, cu] = [key(true, "ctrl"), key(true, "a"), key(false, "a"), key(false, "ctrl")];
+        let (out, gaps) = pace_typing(&[cd.clone(), ad.clone(), au.clone(), cu.clone()]);
+        assert_eq!(out, [cd, gap.clone(), ad.clone(), gap.clone(), au.clone(), gap, cu]);
+        assert!(gaps.iter().all(|g| !g), "no typing pauses");
+        assert_eq!(pace_typing(&[ad.clone(), au.clone()]).0, [ad, au], "one key needs none");
+    }
 
     #[test]
     fn plain_text_goes_into_an_edit_control_whole() {
