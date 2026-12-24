@@ -15,7 +15,7 @@ import sys
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
-from typing import Callable, TextIO, Protocol
+from typing import Any, Callable, TextIO, Protocol
 
 from ..console import pad, truncate
 from ..act.events import HeldState, OSEvent
@@ -123,6 +123,22 @@ BACKGROUND_OPENED = (
     "may still show another app in front: that is expected. Keys and typing now go to it. Do not open it "
     "again to bring it forward; carry on with the task, or write done if opening it was the task."
 )
+
+# Told when an inspect asks for the box of the last inspect and the box still
+# shows the same picture. A local model sent the same inspect for ten turns
+# instead of clicking the link it had already found.
+# It names no image and no command: which image carries the coordinates and
+# which commands a mode allows (Guide never clicks) are said elsewhere.
+INSPECT_REPEATED = (
+    "inspect {box} shows the same picture as your last inspect of this region: nothing changed there, and "
+    "another inspect of it will show nothing new. Do not inspect it again. Use what you already saw to take "
+    "the next step this mode allows, or say what is still unclear."
+)
+# Grey-level differences (0-255, on a 128 x 128 thumbnail) under which two zooms
+# of one box count as the same picture: the mean, and any one spot. A new line of
+# text in a large box hardly moves the mean.
+INSPECT_SAME_DIFF = 2.0
+INSPECT_SPOT_DIFF = 24
 
 # Roles that keep keyboard focus once clicked or pressed (Return there
 # submits the field's form or does nothing; it presses no button).
@@ -712,6 +728,10 @@ class Brain:
         self._prev_actions: list[str] = []
         self._repeat_streak = 0
         self._refused_streak = 0  # turns in a row that ran nothing because every line was refused
+        # Repeated-inspect guard: the last inspected box, a thumbnail of what
+        # it showed, and how many times in a row it came back unchanged.
+        self._last_inspect: tuple[tuple, bytes] | None = None
+        self._inspect_streak = 0
         self.replans_skipped = 0  # stale-plan checks the element table answered without a frame upload
         # Areas (changed_rect) that changed on their own during this task, not
         # right after an action: a video, a ticker, an animated ad.
@@ -1970,6 +1990,16 @@ class Brain:
         try:
             img = Image.open(BytesIO(frame.jpeg))
             crop = img.crop(box)
+            if self._same_inspect(box, crop, frame):
+                # A planner that cannot decide asks for the same zoom until the
+                # turn limit. Say that it shows nothing new; from the second
+                # repeat send no picture, so the turn stops looking the same.
+                self._inspect_streak += 1
+                self.feedback.append(INSPECT_REPEATED.format(box=box))
+                if self._inspect_streak >= 2:
+                    return
+            else:
+                self._inspect_streak = 0
             scale = min(4.0, 640 / max(crop.width, crop.height, 1))
             if scale > 1:
                 crop = crop.resize((int(crop.width * scale), int(crop.height * scale)))
@@ -1990,6 +2020,29 @@ class Brain:
                 chain = []
             if chain:
                 self.feedback.append(f"AX at inspect {box} center: " + " < ".join(e.label() for e in chain[:3]))
+
+    def _same_inspect(self, box: tuple[int, int, int, int], crop: Any, frame: Frame | None = None) -> bool:
+        """Record this inspect; True when the last one asked for the same box
+        of the same display and the box still shows the same picture (JPEG
+        noise aside). Another display, or a frame of another size, is another
+        place even when its pixels match: its first inspect is a new zoom."""
+        from PIL import Image
+
+        where: tuple = (box,)
+        if frame is not None:
+            shown = frame.display.display_id if frame.display is not None else frame.meta.get("display")
+            where = (box, shown, frame.width, frame.height)
+        thumb = crop.convert("L").resize((128, 128), Image.Resampling.BOX).tobytes()
+        last = self._last_inspect
+        same = False
+        if last is not None and last[0] == where:
+            diffs = [abs(a - b) for a, b in zip(last[1], thumb)]
+            same = sum(diffs) / len(diffs) < INSPECT_SAME_DIFF and max(diffs) < INSPECT_SPOT_DIFF
+        if not same or self._inspect_streak < 1:
+            # The last picture the planner got. One held back is no reference,
+            # or a slow change would never add up to a new picture.
+            self._last_inspect = (where, thumb)
+        return same
 
     # -------------------------------------------------------------- app watch
     async def _watch_app_response(self, timing: ActionTiming) -> None:

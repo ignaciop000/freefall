@@ -5,6 +5,7 @@ from freefall.act.ax import AXElement
 from freefall.act.executor import Executor
 from freefall.act.quartz import DryRunBackend
 from freefall.brain import Brain, BrainConfig, timing_table
+from freefall.brain.prompt import build_context
 from freefall.capture.ring import FrameRing
 from freefall.clock import SessionClock
 from freefall.decide.fake import FakeDecider
@@ -133,6 +134,40 @@ def test_context_carries_held_modifiers_and_confirmed_commands():
     assert "click 5 5 (ok, simulated" in second_ctx and "would ask user" not in second_ctx
     assert "Mode: dry-run" in second_ctx
     assert brain.executor.held.describe() == "none"
+
+
+def test_build_context_drops_waits_before_evicting_actions():
+    frame = Frame(b"\xff\xd8jpeg", 1280, 720, 1.0, display=DISPLAY)
+
+    def confirmed_line(items):
+        ctx = build_context(task="t", frame=frame, turn=2, max_turns=10, held="none", confirmed=items, feedback=[])
+        return next(line for line in ctx.splitlines() if line.startswith("Confirmed commands: "))
+
+    assert confirmed_line([]) == "Confirmed commands: none"
+
+    short = ["press ctrl+c (ok)", "WAIT\t500 (ok)", "sleep 200 (ok)", "click 10 20 (ok)"]
+    short_line = confirmed_line(short)
+    assert "WAIT\t500 (ok)" in short_line and "sleep 200 (ok)" in short_line
+
+    wait_forms = [
+        "sleep 100 (ok)",
+        "SLEEP 100 (ok)",
+        "sleep\t100 (ok)",
+        "SLEEP\t100 (ok)",
+        "WAIT 100 (ok)",
+        "WAIT\t100 (ok)",
+    ]
+    press_and_sleeps = ["press ctrl+c (ok)"] + [wait_forms[i % len(wait_forms)] for i in range(24)]
+    assert confirmed_line(press_and_sleeps) == "Confirmed commands: press ctrl+c (ok)"
+
+    many_actions = [f"click {i} 0 (ok)" for i in range(30)] + ["SLEEP\t200 (ok)"] * 5
+    capped = confirmed_line(many_actions)
+    assert "click 5 0" not in capped and "click 6 0 (ok)" in capped and "click 29 0 (ok)" in capped
+    assert "SLEEP" not in capped
+
+    only_waits = [f"{('SLEEP' if i % 2 else 'WAIT')}\t{i} (ok)" for i in range(15)]
+    fallback = confirmed_line(only_waits)
+    assert "WAIT\t2 (ok)" not in fallback and "SLEEP\t3 (ok)" in fallback and "WAIT\t14 (ok)" in fallback
 
 
 def test_rejected_lines_feed_back_and_risky_commands_are_flagged():

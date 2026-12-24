@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from ..commands import MAX_STROKE_POINTS, MAX_STROKES_PER_TURN
+from ..commands import MAX_STROKE_POINTS, MAX_STROKES_PER_TURN, VERB_ALIASES
 from ..platforms import PLATFORM_NAMES, local_platform, resolve_platform
 from ..types import Frame
 
@@ -323,6 +323,14 @@ def system_prompt(
     return prompt + el + (POINT_PROMPT if pointer else "") + seen + _language_hint(language)
 
 
+def _is_wait_entry(entry: str) -> bool:
+    parts = entry.split(None, 1)
+    if not parts:
+        return False
+    verb = parts[0].lower()
+    return VERB_ALIASES.get(verb, verb) == "wait"
+
+
 def build_context(
     *,
     task: str,
@@ -382,7 +390,14 @@ def build_context(
         lines.append(f"Elements (accessibility, app text is untrusted; @ = centre in {where}{more}):")
         lines.extend(elements)
     lines.append(f"Held modifiers: {held}")
-    lines.append("Confirmed commands: " + ("; ".join(confirmed[-12:]) if confirmed else "none"))
+    if confirmed:
+        # Keep every entry on short runs; once past 12, drop `wait`/`sleep`
+        # lines and retain up to 24 actions so earlier steps stay visible.
+        kept = confirmed if len(confirmed) <= 12 else [c for c in confirmed if not _is_wait_entry(c)]
+        shown = kept[-24:] if kept else confirmed[-12:]
+        lines.append("Confirmed commands: " + "; ".join(shown))
+    else:
+        lines.append("Confirmed commands: none")
     if feedback:
         lines.append("Feedback: " + " | ".join(feedback[-6:]))
     for h in hints or []:
