@@ -132,7 +132,8 @@ the last six requests of the past half hour and how they ended. "Start over"
 forgets them; they are only in memory. They are context, never a yes: sensitive
 steps still ask. The bar moves out of the way when a step lands under it, and
 goes back when the task ends. With a browser in front the planner gets the titles
-of all its tabs and where they are, also the ones cut off on the screen. A task that goes back and forth between the same
+of all its tabs and where they are, also the ones cut off on the screen. In another window or tab it also gets the
+first screenshot of the task again. A task that goes back and forth between the same
 screens is told so, then stopped with what it found (`brain/circles.py`).
 
 An orange drop flies to where each step lands. It only draws. Clicks pass through it, screenshots

@@ -13,6 +13,7 @@ from typing import Sequence
 from ..types import Frame
 
 ENV = "FREEFALL_KEEP_IMAGES"
+START = "the screen when the task began"  # Frame.label
 _requests = itertools.count(1)
 _told: list[str] = []
 
@@ -35,8 +36,13 @@ def keep(images: Sequence[Frame]) -> None:
     try:
         Path(folder).mkdir(mode=0o700, parents=True, exist_ok=True)
         for image in images:
-            zooms += bool(image.label)
-            name = f"zoom-{zooms}" if image.label else f"screen-{image.seq}"
+            if image.label == START:
+                name = "start"
+            elif image.label:
+                zooms += 1
+                name = f"zoom-{zooms}"
+            else:
+                name = f"screen-{image.seq}"
             Path(folder, f"{n:03}_{name}.jpg").write_bytes(image.jpeg)
         if _told:
             Path(folder, f"{n:03}_told.txt").write_text("\n".join(_told) + "\n", encoding="utf-8")

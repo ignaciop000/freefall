@@ -734,6 +734,10 @@ class Brain:
         # The browser in front's tabs as (title, x, y, shown), when the client can read them.
         self.browser_tabs: Callable | None = None
         self._tab_points: list[tuple[int, int]] = []
+        # The screen the task began on: a request holds only the newest one.
+        self._start: Frame | None = None
+        self._away = False  # another window or tab is in front now
+        self._reviewed = False
         self._acted: list[str] = []  # what the turn before this one did
         self._front_title: str | None = None  # the window in front of that turn's screenshot
         self._planned_on: Frame | None = None  # the newest frame of the turn's request
@@ -2128,6 +2132,42 @@ class Brain:
         self.feedback.append(line)
         sent_images.keep_told(line)
 
+    def _add_start(self, frame: Frame, screens: int) -> None:
+        """Send the screen the task began on again once another window is in
+        front: what "these warnings" are is only there."""
+        title = frame.meta.get("front_title")
+        if not title:
+            self._away = False
+            return
+        if self._start is None:
+            self._start = replace(frame, label=sent_images.START)
+        self._away = title != self._start.meta["front_title"]
+        if not self._away:
+            return
+        self.extra_images.append(self._start)
+        told = (
+            f"Image {screens + len(self.extra_images)} is the screen when the task began "
+            f"({self._start.meta['front_title']!r}): what the task speaks of is there. It is not the screen now: "
+            f"only read it, and take every point from image {screens}."
+        )
+        self.feedback.append(told)
+        sent_images.keep_told(told)
+
+    def _review(self) -> bool:
+        """Once per task, an answer given away from where the task began is
+        checked against that screen before it is the last word."""
+        if not self._away or self._reviewed:
+            return False
+        self._reviewed = True
+        told = (
+            f"You answered {self.said[-1]!r}. Check it against the screen when the task began and your notes. "
+            "If it asks for something shown there, or leaves out an item, write one say with the whole answer: "
+            "each item, what fixes it, what you need. If it is right, write the same say again."
+        )
+        self.feedback.append(told)
+        self._log("answer_review", said=self.said[-1])
+        return True
+
     def _tab_list(self, tabs: list, frame: Frame) -> str:
         """The tabs by title: a page that is open several times is one entry, or
         a model visits each copy of it."""
@@ -2183,6 +2223,7 @@ class Brain:
                 f"Use image {len(frames)} for screen coordinates. "
                 f"Zooms from the previous turn use pixel bounds (left, top, right, bottom). {zooms}."
             )
+        self._add_start(frame, len(frames))
         cursor_px = self._cursor_px(frame)
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
         parts = dict(
@@ -3189,6 +3230,8 @@ class Brain:
                 result.status = "done"
                 result.summary = self._done_summary or " ".join(self.said[-2:]) or "answered"
                 break
+            if self._done_summary is None and self._asked() and turn < self.cfg.max_turns and self._review():
+                continue
             if self._done_summary is None and self._asked():
                 # The model needs the user (the prompt says: use say). Another
                 # turn would only ask again on the same screen; the user

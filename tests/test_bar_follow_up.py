@@ -155,6 +155,41 @@ def test_a_task_in_circles_is_told_then_ends_with_its_last_word(monkeypatch):
     assert any("round in circles: in most" in h for h in heard)
 
 
+def away_brain(monkeypatch, replies, titles):
+    as_brain_host(monkeypatch, "macos")
+    brain, _ = guide_brain(replies)
+    brain.cfg.guide, brain.cfg.max_turns = False, 6
+    brain.cfg.app_response_timeout_s = 0.01
+    sent, stream = [], brain.provider.stream
+
+    def seen(messages, images, **kw):
+        sent.append((messages[-1].content, list(images)))
+        n = min(len(sent), len(titles) - 1)
+        brain.ring.push(Frame(picture(n).jpeg, 1280, 720, 1.0 + n, meta={"front_title": titles[n]}))
+        return stream(messages, images=images, **kw)
+
+    brain.provider.stream = seen
+    brain.ring.push(Frame(picture(0).jpeg, 1280, 720, 0.5, meta={"front_title": titles[0]}))
+    return brain, sent
+
+
+def test_away_from_where_it_began_it_still_sees_that_screen_and_checks_its_answer(monkeypatch):
+    # Real case, 2026-12-24: from the Proxmox tab, "no veo warnings en esta pantalla".
+    replies = ["wait 10\n", 'say "No veo warnings."\n', 'say "Son dos: proxy y SNMP."\n']
+    brain, sent = away_brain(monkeypatch, replies, ["Scanopy", "Proxmox"])
+    result = asyncio.run(brain.run("corregí estos warnings"))
+    assert (result.status, result.summary) == ("asked", "Son dos: proxy y SNMP.")
+    assert [len(images) for _, images in sent] == [1, 2, 2]
+    assert sent[1][1][1].jpeg == sent[0][1][0].jpeg and "Image 2 is the screen when the task began" in sent[1][0]
+    assert "You answered 'No veo warnings.'" in sent[2][0]
+
+
+def test_an_answer_on_the_same_screen_is_final_at_once(monkeypatch):
+    brain, sent = away_brain(monkeypatch, ['say "¿Cuál?"\n'] * 3, ["Scanopy"])
+    assert asyncio.run(brain.run("corregí esto")).status == "asked"
+    assert [len(images) for _, images in sent] == [1]
+
+
 def session(rows, only=True, owner=True):
     s = Session(Config(provider="fake:"))
     s.owner = owner
