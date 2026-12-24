@@ -766,6 +766,8 @@ class Brain:
         self._acted: list[str] = []  # what the turn before this one did
         self._front_title: str | None = None  # the window in front of that turn's screenshot
         self._planned_on: Frame | None = None  # the newest frame of the turn's request
+        self._no_news = 0  # turns without a note
+        self._did_before = self._did()
         self._been_away = False  # another window than the first was in front
         self._console_ran = False  # the turn ended with a Return in a console
         self._last_word = False  # in circles too long: the next reply ends the task
@@ -2251,6 +2253,27 @@ class Brain:
         """Whether this task changed something in a console."""
         return False
 
+    def _did(self) -> str:
+        """What this task changed, for its last answer; "": not known."""
+        return ""
+
+    def _learnt_nothing(self) -> bool:
+        """Count one turn; True when it is time to say that the last ones led
+        nowhere: it went between windows or ran commands, and wrote no note."""
+        did, self._did_before = self._did_before, self._did()
+        typed = self._turn_typed and not self._in_console()
+        if "note" in self._turn_verbs or not self._been_away or typed or did != self._did_before:
+            self._no_news = 0
+            return False
+        self._no_news += 1
+        if self._no_news < circles.NOTHING_NEW_AT:
+            return False
+        self._no_news = 0
+        return True
+
+    def _in_console(self) -> bool:
+        return bool(getattr(self.gate, "in_console", False))
+
     def _leftover(self) -> str | None:
         """What to check before the task may end, once; None: nothing."""
         return None
@@ -2331,7 +2354,9 @@ class Brain:
         told = (
             f"You answered {self.said[-1]!r}. Check it against the screen when the task began and your notes. "
             "If it asks for something shown there, or leaves out an item, write one say with the whole answer: "
-            "each item, what fixes it, what you need. If it is right, write the same say again."
+            "each item, what fixes it, what you need. If it is right, write the same say again. If an item asks for "
+            "something you can do from here (an upgrade, a setting nothing advises against), it is not finished: do it "
+            "now, the user is asked before a change. " + self._did()
         )
         self.feedback.append(told)
         self._log("answer_review", said=self.said[-1])
@@ -3292,7 +3317,7 @@ class Brain:
             late = self.clock.now() - start > self.cfg.max_seconds - LAST_TURN_S
             if self.cfg.circles and not self._last_word and turn > 1 and (late or turn == self.cfg.max_turns):
                 self._last_word = out_of_turns = True
-                self.feedback.append(circles.LAST_TURN)
+                self.feedback += [t for t in (circles.LAST_TURN, self._did()) if t]
                 sent_images.keep_told(circles.LAST_TURN)
                 sent_images.keep_event("sin más turnos o tiempo: que cierre con lo que encontró")
             early = None
@@ -3560,8 +3585,14 @@ class Brain:
                         else "va en círculos: repaso antes de terminar"
                     )
                     self.feedback.append(told)
+                    if self._last_word and (did := self._did()):
+                        self.feedback.append(did)
                     sent_images.keep_told(told)
                     self._log("circles", turn=turn, last=self._last_word)
+                if self._learnt_nothing() and not told:
+                    self.feedback.append(circles.NOTHING_NEW)
+                    sent_images.keep_told(circles.NOTHING_NEW)
+                    sent_images.keep_event(f"{circles.NOTHING_NEW_AT} turnos sin nada nuevo: que anote o responda")
         if self.interrupted.is_set():
             # The loop ended with an interrupt still pending: no turn was left to
             # plan again. A takeover ends the run as the user stopping it; saying

@@ -485,7 +485,9 @@ def own_changes(now: float | None = None, this_task: bool = False) -> list[tuple
         for line in ran:
             at, _, command = line.partition(" ")
             if (
-                re.match(r"(asked|refused|checked first|repeated|told|in place|sent|replied): |\[\d+ chars\]$", command)
+                re.match(
+                    r"(asked|refused|checked first|repeated|split|told|in place|sent|replied): |\[\d+ chars\]$", command
+                )
                 or why_ask(command, "chrome") != CHANGES
                 or not changes(command)
             ):
@@ -523,10 +525,30 @@ _MOVES = {"pageup", "pagedown"}
 
 def same_look(line: str) -> str:
     """A command without what does not make it another one: the headings it
-    prints, how many lines of a log it takes."""
+    prints, how many lines of a log it takes or since when."""
     parts = re.split(r"\s*(?:;|&&)\s*", line.strip())
-    looks = [re.sub(r"-n ?\d+|--lines=\d+", "-n", p) for p in parts if not re.match(r"(printf|echo)\b[^|>]*$", p)]
+    size = r"""\s+(-n ?\d+|--lines=\d+|(--since|-S)[ =]?('[^']*'|"[^"]*"|\S+))"""
+    looks = [re.sub(size, "", p).replace(".service", "") for p in parts if not re.match(r"(printf|echo)\b[^|>]*$", p)]
     return "; ".join(" ".join(p.split()) for p in looks)
+
+
+_SHORT = re.compile(r"(printf|echo|sleep|cd|clear|date|true)\b[^|>]*$|systemctl\s+is-\w+\b")
+
+
+def log_hides(line: str) -> bool:
+    """Whether a log at the end of `line` pushes what comes before it off the
+    screen. A change followed by the log that shows it worked is fine."""
+    if changes(line):
+        return False
+    before = False
+    for part in re.split(r"\s*(?:;|&&|\|\|)\s*", line.strip()):
+        if re.match(r"(sudo\s+)?journalctl\b", part):
+            few = re.search(r"(?:-n ?|--lines=|-n=)(\d+)", part)
+            if before and not (few and int(few.group(1)) <= 5):
+                return True
+        elif part and not _SHORT.match(part):
+            before = True
+    return False
 
 
 class ConsoleLine:

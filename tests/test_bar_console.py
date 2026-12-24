@@ -16,8 +16,18 @@ from freefall.config import Config
 from freefall.decide.local import LocalDecider
 from freefall.safety.gate import TypedLine
 from freefall.safety.killswitch import KillSwitch
-from freefall.server.console import SECRETS, UNKNOWN, ConsoleLine, about, own_changes, recent_changes, why_ask
-from freefall.server.dispatch import BAR_WAITS_S, NOBODY, WireGate
+from freefall.server.console import (
+    SECRETS,
+    UNKNOWN,
+    ConsoleLine,
+    about,
+    log_hides,
+    own_changes,
+    recent_changes,
+    same_look,
+    why_ask,
+)
+from freefall.server.dispatch import BAR_WAITS_S, NOBODY, SessionBrain, WireGate
 from freefall.server.session import Session
 from freefall.types import Frame
 from brain_host import as_brain_host
@@ -520,6 +530,41 @@ def test_it_does_not_finish_with_its_own_change_in_place(monkeypatch):
     # Nothing to do with it: no extra turn.
     _, _, told, _ = asyncio.run(bar_task(monkeypatch, ['type "uptime"\npress return\n', finish]))
     assert len(told) == 2
+
+
+def test_a_log_since_another_time_is_the_same_look():
+    looks = ("-n 15", "-n 20", "--since '5 minutes ago'", "--since -2min -n 15", '--since="10 min ago"')
+    assert len({same_look(f"journalctl -u x.service --no-pager {how}") for how in looks}) == 1
+    assert same_look("journalctl -u x -n 15") != same_look("journalctl -u x-daemon -n 15")
+
+
+def test_a_log_after_another_look_is_held_back(monkeypatch):
+    # Real case, 2026-12-24 15:16: the log pushed the setting off the screen, five times.
+    both = "grep -n '^X=' /opt/x/.env; systemctl cat x.service; journalctl -u x --no-pager -n 15"
+    assert log_hides(both) and log_hides("caddy adapt | head -50; journalctl -u caddy -n 15")
+    for fine in (
+        "journalctl -u x --no-pager -n 15",
+        "systemctl is-active x; journalctl -u x -n 15",
+        "printf '%s' 'log'; journalctl -u x -n 15",
+        "journalctl -u x -n 15; systemctl is-active x",
+        "grep -n '^X=' /opt/x/.env; journalctl -u x -n 5",
+        "sed -i '/^X=/d' /opt/x/.env && systemctl restart x && journalctl -u x -n 15",
+    ):
+        assert not log_hides(fine), fine
+    actions, asked = run(monkeypatch, *[f'type "{both} {i}"' for i in range(4)])
+    assert actions[:3] == ["deny"] * 3 and actions[3] != "deny", "a few times, then it goes on"
+
+
+def test_its_last_answer_knows_what_this_task_changed():
+    brain = object.__new__(SessionBrain)
+    brain.gate = SimpleNamespace(only_sensitive=True, ran="grep x /opt/x/.env\n")
+    assert "no console command" in brain._did()
+    brain.gate.ran += "sed -i '/^X=/d' /opt/x/.env && systemctl restart x\n"
+    assert brain._did() == (
+        "All you changed in this task, in a console: sed -i '/^X=/d' /opt/x/.env && systemctl restart x."
+    )
+    brain.gate.only_sensitive = False
+    assert brain._did() == ""
 
 
 def test_the_same_command_a_third_time_is_told_once(monkeypatch):

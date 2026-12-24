@@ -90,6 +90,7 @@ fn console(line: &str) -> String {
         ("refused: ", "No se ejecutó, por seguridad: "),
         ("checked first: ", "Lo revisó antes de ejecutarlo: "),
         ("repeated: ", "No lo repitió: "),
+        ("split: ", "No lo ejecutó, el log taparía el resto: "),
     ] {
         if let Some(rest) = line.strip_prefix(label) {
             return format!("{words}{}", code(rest));

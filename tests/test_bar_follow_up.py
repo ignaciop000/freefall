@@ -9,7 +9,7 @@ import pytest
 from PIL import Image, ImageDraw
 
 from freefall.brain import sent_images
-from freefall.brain.circles import LAST_WORD, WARNING, Circles
+from freefall.brain.circles import LAST_WORD, NOTHING_NEW, WARNING, Circles
 from freefall.config import Config
 from freefall.server.dispatch import WireGate
 from freefall.server.session import ANSWERS_HINT, Session, bar_history
@@ -214,6 +214,16 @@ def test_back_where_it_began_it_compares_then_and_now(monkeypatch):
     asyncio.run(brain.run("corregí estos warnings"))
     assert "Image 2 is the same window BEFORE" in sent[2][0]
     assert sent[2][1][1].jpeg == sent[0][1][0].jpeg
+
+
+def test_turns_without_a_note_are_told_once_in_a_while(monkeypatch):
+    # Real case, 2026-12-24 15:12: 40 turns, not one note.
+    titles = ["Scanopy"] + ["Proxmox"] * 9
+    brain, sent = away_brain(monkeypatch, ["wait 10\n"] * 9 + ['say "x"\n'] * 2, titles)
+    brain.cfg.circles, brain.cfg.max_turns = True, 12
+    brain._circles = SimpleNamespace(turn=lambda *a: None)
+    asyncio.run(brain.run("corregí estos warnings"))
+    assert [i for i, (text, _) in enumerate(sent) if NOTHING_NEW in text] == [7]
 
 
 def test_in_circles_it_checks_before_its_last_word(monkeypatch):

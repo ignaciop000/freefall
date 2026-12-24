@@ -28,18 +28,29 @@ END_AT, END_OF = 5, 8  # before its last word
 
 WARNING = (
     "You are going round in circles: in most of the last turns you saw screens you had already seen and repeated "
-    "steps you had already taken. More of the same will not help. Use what you already read to do something new "
-    "now. If this cannot be done from here (it needs a server, a file or an answer you do not have), stop: use one "
+    "steps you had already taken. More of the same will not help. If your notes and pictures already hold the answer, "
+    "give it in this reply, without checking again. Else use what you already read to do something new now. If this cannot be done from here (it needs a server, a file or an answer you do not have), stop: use one "
     'say "..." to tell the user what you found, what is missing and what they can do.'
+)
+# Turns without a note, a change or typing in a document, before the model is told.
+NOTHING_NEW_AT = 6
+NOTHING_NEW = (
+    f"For {NOTHING_NEW_AT} turns you wrote down nothing new and changed nothing. Write one note now with what you know "
+    "and what is still missing. If nothing is missing, answer in this same reply. If something is, do only that step, "
+    "and do not go back to what you already read."
+)
+EACH = (
+    " Go through each thing the user asked about, one by one: fixed (you saw it), better left as it is and why, or what "
+    "is missing and the next step."
 )
 LAST_TURN = (
     'The task is out of turns, so it ends with this reply. Do not click or type. Write one say "..." in the user\'s '
     "language: what you found (the exact error and its likely cause), what you changed, and what is left to do, as the "
-    "one command or step that comes next. Do not say it is fixed unless you saw it."
+    "one command or step that comes next. Do not say it is fixed unless you saw it." + EACH
 )
 LAST_WORD = (
     "You are still going round in circles, so the task ends with this reply. Do not click or type. Write one "
-    'say "..." in the user\'s language: what you found, what stopped you, and what the user can do or tell you.'
+    'say "..." in the user\'s language: what you found, what stopped you, and what the user can do or tell you.' + EACH
 )
 
 

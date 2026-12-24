@@ -49,7 +49,7 @@ from ..safety.gate import (
     search_or_address_field,
 )
 from ..tasks.routines import Recording
-from .console import BROWSERS, CHANGES, ConsoleLine, about, changes, own_changes, same_look, removes_files
+from .console import BROWSERS, CHANGES, ConsoleLine, about, changes, log_hides, own_changes, same_look, removes_files
 
 
 def target(cmd, frame):
@@ -212,6 +212,8 @@ BEFORE_DONE = (
     "- If the error is still there the task is not done: go on. If you saw that it is gone, or no console is within "
     "reach, or the task had nothing to do with this, send your last reply again, with what is left to do.\n"
     "- Compare what the user showed you with how it is now: say which problems are gone, which stay and which are new. "
+    "Say for each thing the user asked about whether it is fixed, better left and why, or what is missing; one you can "
+    "still fix from here (an upgrade too) is not finished: do it now. "
     "If a fix brought another problem back, do not undo it again: tell the user both ways, what each costs, and which "
     "one is in place now."
 )
@@ -222,7 +224,12 @@ STILL_THERE = (
 REPEATED = (
     "was not run: you ran the same command twice and changed nothing since, so it shows the same again. If its output is "
     "longer than the console, scroll up over it (scroll X Y 0 -400) and read it, or run only the part you need: no log "
-    "in the same line, and | cut -c1-200 for long lines."
+    "in the same line, and | cut -c1-200 for long lines. If a log says nothing about the error, read the log of the part "
+    "that reported it: often another service (the daemon or agent, not the server)."
+)
+ONE_LOOK = (
+    "was not run: the log at its end pushes what comes before it off the screen. Run the first part alone, note what it "
+    "shows, and the log in a line of its own."
 )
 LOOK_FIRST = (
     "was not run: the screen is another one since your click. Look at the screenshot first: the prompt in the console "
@@ -269,6 +276,7 @@ class WireGate(SafetyGate):
         self.checked = False  # the first change was looked at twice
         self.tell = ""  # why the last line did not run, when the task goes on
         self.looks: dict[str, int] = {}  # how often each command ran since the last change
+        self.split = 0  # lines held back for the log at their end
         self.planned = None  # the frame the line was planned on
         self.clicked_on = None  # ... and the last click
         self.clicked_at: tuple[int, int] | None = None
@@ -381,6 +389,12 @@ class WireGate(SafetyGate):
                     self.tell = REPEATED
                     sent_images.keep_console((self.console.text or "") + a["text"], "repeated: ")
                     return Verdict("deny", "the same command again")
+                whole = (self.console.text or "") + a["text"]
+                if self.split < MAX_TOLD and log_hides(whole):
+                    self.split += 1
+                    self.tell = ONE_LOOK
+                    sent_images.keep_console(whole, "split: ")
+                    return Verdict("deny", "a log hides the rest")
                 if cmd.verb == "type" and (typed := self.console.as_typed(a["text"])) != a["text"]:
                     a["text"], cmd.raw = typed, f"type {quote(typed)}"  # the client types `raw`
                 why = self.console.ask_type(a["text"], app)
@@ -797,6 +811,21 @@ class SessionBrain(Brain):
     def _has_changed(self) -> bool:
         return changes(getattr(self.gate, "ran", ""))
 
+    def _did(self) -> str:
+        if not getattr(self.gate, "only_sensitive", False):
+            return ""
+        ran = [line for line in self.gate.ran.splitlines() if line and changes(line)]
+        if not ran:
+            return (
+                "In this task you ran no console command that changes something. Do not say that you set, removed or "
+                "restarted anything there now: what earlier tasks did, name as done before."
+            )
+        return (
+            "All you changed in this task, in a console: "
+            + "; ".join(sent_images.masked(f'type "{r}"')[6:-1] for r in ran[-6:])
+            + "."
+        )
+
     def _leftover(self) -> str | None:
         gate = self.gate
         if self._left_checked or not getattr(gate, "only_sensitive", False):
@@ -808,6 +837,7 @@ class SessionBrain(Brain):
         if not rows and not changes(gate.ran):
             return None
         self._left_checked = True
+        self._reviewed = True  # the same questions
         return BEFORE_DONE.format(STILL_THERE.format("\n".join(rows[-6:])) if rows else "")
 
     def __init__(self, *args, **kwargs):
