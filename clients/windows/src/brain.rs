@@ -34,6 +34,9 @@ pub fn bundled_python(exe: &Path) -> Option<PathBuf> {
     python.is_file().then_some(python)
 }
 
+/// The folder for the screenshots a planner is sent (brain/sent_images.py).
+const IMAGES_ENV: &str = "FREEFALL_KEEP_IMAGES";
+
 /// The brain command `freefall-brain.cmd` runs, on `addr`.
 /// `token`: the owner token the brain proves to this client.
 pub fn command(python: &Path, addr: SocketAddr, token: &str) -> Command {
@@ -211,12 +214,19 @@ const PROBE_WAIT: Duration = Duration::from_secs(1);
 /// nothing listens at `url`, or on the next free port when another program
 /// (not a Freefall brain) holds it. A Freefall brain someone else runs is
 /// used as it is, unverified. Outside an install nothing is started.
-pub fn ensure(url: &str, exe: &Path, wait: Duration) -> Result<Ensured, String> {
-    ensure_with(url, exe, wait, owner::from_env(url))
+/// `images`: where a brain started here keeps the screenshots it sends.
+pub fn ensure(url: &str, exe: &Path, wait: Duration, images: Option<&Path>) -> Result<Ensured, String> {
+    ensure_with(url, exe, wait, owner::from_env(url), images)
 }
 
 /// [`ensure`] with the launcher's token for `url` (None: no launcher).
-pub fn ensure_with(url: &str, exe: &Path, wait: Duration, launcher: Option<String>) -> Result<Ensured, String> {
+pub fn ensure_with(
+    url: &str,
+    exe: &Path,
+    wait: Duration,
+    launcher: Option<String>,
+    images: Option<&Path>,
+) -> Result<Ensured, String> {
     let unverified = || Ensured {
         started: None,
         url: url.to_string(),
@@ -245,7 +255,12 @@ pub fn ensure_with(url: &str, exe: &Path, wait: Duration, launcher: Option<Strin
             }
             eprintln!("Starting the bundled brain on {addr}. It stops when this run ends.");
             let token = owner::random_hex()?;
-            let started = StartedBrain::start(command(&python, addr, &token), addr, wait)?;
+            let mut cmd = command(&python, addr, &token);
+            match images {
+                Some(folder) => cmd.env(IMAGES_ENV, folder),
+                None => cmd.env_remove(IMAGES_ENV),
+            };
+            let started = StartedBrain::start(cmd, addr, wait)?;
             Ok(Ensured {
                 started: Some(started),
                 url: owner::url(addr),
@@ -315,17 +330,17 @@ mod tests {
         let exe = Path::new("freefall-windows.exe");
         let addr = free_addr();
         assert!(
-            ensure(&format!("ws://{addr}/v1/session"), exe, START_WAIT)
+            ensure(&format!("ws://{addr}/v1/session"), exe, START_WAIT, None)
                 .unwrap()
                 .started
                 .is_none()
         );
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("ws://{}/v1/session", listener.local_addr().unwrap());
-        let ensured = ensure(&url, exe, START_WAIT).unwrap();
+        let ensured = ensure(&url, exe, START_WAIT, None).unwrap();
         assert!(ensured.started.is_none() && ensured.owner_token.is_none());
         assert_eq!(ensured.url, url);
-        assert!(ensure("ws://example.com:8765/v1/session", exe, START_WAIT).is_err());
+        assert!(ensure("ws://example.com:8765/v1/session", exe, START_WAIT, None).is_err());
     }
 
     #[test]
@@ -334,14 +349,14 @@ mod tests {
         let token = Some("a".repeat(64));
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("ws://{}/v1/session", listener.local_addr().unwrap());
-        let ensured = ensure_with(&url, exe, START_WAIT, token.clone()).unwrap();
+        let ensured = ensure_with(&url, exe, START_WAIT, token.clone(), None).unwrap();
         assert_eq!(ensured.owner_token, token, "the launcher's brain proves its token");
         // The launcher's brain has gone: the token is not offered to whatever
         // comes next; the run goes on as if no launcher were involved (here
         // outside an install, so nothing starts and nothing is verified).
         // (Port 1: nothing listens there, and no other test can take it.)
         let gone = "ws://127.0.0.1:1/v1/session";
-        let ensured = ensure_with(gone, exe, START_WAIT, token).unwrap();
+        let ensured = ensure_with(gone, exe, START_WAIT, token, None).unwrap();
         assert!(ensured.started.is_none() && ensured.owner_token.is_none());
     }
 

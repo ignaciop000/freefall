@@ -156,6 +156,11 @@ impl Ui {
         self.stopped.get()
     }
 
+    /// The folder for the screenshots of a task that leaves a record.
+    pub fn images(&self) -> Option<&std::path::Path> {
+        self.record.as_ref().map(Record::images)
+    }
+
     fn note(&self, event: Value) {
         if let Some(record) = &self.record {
             record.write(event);
@@ -263,8 +268,9 @@ impl Ui {
                 let redacted = |cmd: &crate::protocol::WireCommand| (cmd.cmd_id.clone(), without_typed_text(&cmd.line));
                 let lines: Vec<(String, String)> = batch.cmds.iter().map(redacted).collect();
                 // All of them, also those the window does not show (inspect, wait, note).
-                for (_, line) in &lines {
-                    self.note(json!({"ev": "command", "text": line}));
+                for ((_, line), cmd) in lines.iter().zip(&batch.cmds) {
+                    let frame = cmd.frame_seq.or(cmd.seq).or(batch.frame_seq);
+                    self.note(json!({"ev": "command", "text": line, "frame": frame}));
                 }
                 *self.lines.borrow_mut() = lines;
             }

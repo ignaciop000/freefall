@@ -1,7 +1,8 @@
 //! What the bar was asked and what was done, one file per task, so that a task
 //! that went wrong can be looked at afterwards. `~/.freefall/bar-tasks/` on
-//! this computer only: nothing here is sent anywhere, and no screenshot is
-//! kept. Typed text is written as its length, except in the user's own words.
+//! this computer only: nothing here is sent anywhere. The screenshots the
+//! planner was sent are in a folder of the same name (the brain writes them,
+//! `brain/sent_images.py`), for fewer tasks as they are large. Typed text is written as its length, except in the user's own words.
 
 use std::cell::RefCell;
 use std::fs::File;
@@ -16,11 +17,14 @@ use crate::typed::without_typed_text;
 
 /// The newest tasks that are kept.
 const KEEP: usize = 200;
+/// The newest tasks whose screenshots are kept.
+const KEEP_IMAGES: usize = 30;
 
 pub struct Record {
     file: RefCell<File>,
     began: Instant,
     window: RefCell<String>,
+    images: PathBuf,
 }
 
 /// `~/.freefall/bar-tasks`
@@ -41,6 +45,18 @@ fn is_ours(name: &str) -> bool {
         .is_some_and(|(day, time)| file_name(&format!("{day} {}", time.replace('-', ":"))).is_some())
 }
 
+/// Empty and remove a folder of screenshots. Anything else in it stays, and
+/// then so does the folder.
+fn remove_images(folder: &Path) {
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|e| e == "jpg") {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    let _ = std::fs::remove_dir(folder);
+}
+
 fn prune(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let mut names: Vec<String> = entries
@@ -51,6 +67,9 @@ fn prune(dir: &Path) {
     names.sort();
     for old in &names[..names.len().saturating_sub(KEEP)] {
         let _ = std::fs::remove_file(dir.join(old));
+    }
+    for old in &names[..names.len().saturating_sub(KEEP_IMAGES)] {
+        remove_images(&dir.join(old.trim_end_matches(".jsonl")));
     }
 }
 
@@ -64,12 +83,13 @@ impl Record {
         options.create(true).append(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let file = options.open(dir.join(name)).ok()?;
+        let file = options.open(dir.join(&name)).ok()?;
         prune(dir);
         let record = Record {
             file: RefCell::new(file),
             began: Instant::now(),
             window: RefCell::new(String::new()),
+            images: dir.join(name.trim_end_matches(".jsonl")),
         };
         record.line(json!({"ev": "task", "at": at, "text": task, "version": env!("CARGO_PKG_VERSION")}));
         Some(record)
@@ -87,6 +107,11 @@ impl Record {
             event["text"] = json!(text);
         }
         self.line(event);
+    }
+
+    /// Where the brain puts the screenshots it sends.
+    pub fn images(&self) -> &Path {
+        &self.images
     }
 
     /// The title of the window in front, when it is another one.
@@ -146,12 +171,18 @@ mod tests {
         std::fs::write(d.join("0000 mine.txt"), "x").unwrap();
         for i in 0..KEEP + 5 {
             let name = file_name(&format!("2026-12-01 00:{:02}:{:02}", i / 60, i % 60)).unwrap();
+            let images = d.join(name.trim_end_matches(".jsonl"));
+            std::fs::create_dir(&images).unwrap();
+            std::fs::write(images.join("001_screen-1.jpg"), "x").unwrap();
             std::fs::write(d.join(name), "x").unwrap();
         }
+        std::fs::write(d.join("2026-12-01_00-00-07").join("mine.txt"), "x").unwrap();
         prune(&d);
         assert!(d.join("0000 mine.txt").is_file());
         assert!(!d.join("2026-12-01_00-00-04.jsonl").exists() && d.join("2026-12-01_00-00-05.jsonl").exists());
-        assert_eq!(std::fs::read_dir(&d).unwrap().count(), KEEP + 1);
+        assert!(d.join("2026-12-01_00-00-07").join("mine.txt").is_file());
+        // The records, my file, the newest folders and the one with my file in it.
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), KEEP + 1 + KEEP_IMAGES + 1);
         std::fs::remove_dir_all(d).unwrap();
     }
 }

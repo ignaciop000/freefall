@@ -122,8 +122,10 @@ Each task leaves a record in `~/.freefall/bar-tasks/`, one file named by its dat
 and time (its icon by the clock, "Task records", opens the folder): the request,
 every line the planner sent and how it went, the questions and your answers, what
 Freefall said, and the titles of the windows that came to the front. Text it
-typed is kept as its length only, and no screenshot is kept. It stays on this
-computer; the newest 200 are kept.
+typed is kept as its length only. A folder of the same name has the screenshots
+and zooms the planner was sent, as they were sent, so whatever was on the screen
+is in them. It all stays on this computer: the newest 200 records, and the
+screenshots of the newest 30.
 
 An orange drop flies to where each step lands. It only draws. Clicks pass through it, screenshots
 leave it out, and it goes a moment after the task ends.

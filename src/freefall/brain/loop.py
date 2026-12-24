@@ -66,6 +66,7 @@ from ..tasks import TaskStore
 from ..telemetry import Telemetry
 from ..typed_text import remember as remember_typed
 from ..typed_text import scrub as scrub_typed
+from . import sent_images
 from ..types import Frame
 from ..platforms import resolve_platform
 from .prompt import build_context, system_prompt
@@ -2161,6 +2162,7 @@ class Brain:
         self.feedback = []
         images = list(frames) + self.extra_images
         self.extra_images = []
+        sent_images.keep(images)
         prompt = system_prompt(
             self.space,
             pointer=self.pointer is not None and not self.cfg.guide,
