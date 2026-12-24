@@ -14,7 +14,7 @@ from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.events import sync_held
 from ..act.executor import Executor, ExecResult
-from ..brain import sent_images
+from ..brain import circles, sent_images
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
 from ..clock import ActionTiming
 from ..commands import (
@@ -49,7 +49,7 @@ from ..safety.gate import (
     search_or_address_field,
 )
 from ..tasks.routines import Recording
-from .console import BROWSERS, CHANGES, ConsoleLine, about, changes, own_changes, removes_files
+from .console import BROWSERS, CHANGES, ConsoleLine, about, changes, own_changes, same_look, removes_files
 
 
 def target(cmd, frame):
@@ -210,11 +210,23 @@ BEFORE_DONE = (
     "connect, not only the server you restarted) and only what came after the last change: journalctl -u NAME --since "
     "-2min --no-pager -n 15. A service that is active, or a log of another one without errors, proves nothing.\n"
     "- If the error is still there the task is not done: go on. If you saw that it is gone, or no console is within "
-    "reach, or the task had nothing to do with this, send your last reply again, with what is left to do."
+    "reach, or the task had nothing to do with this, send your last reply again, with what is left to do.\n"
+    "- Compare what the user showed you with how it is now: say which problems are gone, which stay and which are new. "
+    "If a fix brought another problem back, do not undo it again: tell the user both ways, what each costs, and which "
+    "one is in place now."
 )
 STILL_THERE = (
     "- These changes of yours are still in place:\n{}\n  Undo now each one that has to do with what the user reported, "
     "all of them. If the user only asked why, name them as the likely cause. Leave the ones the user wants.\n"
+)
+REPEATED = (
+    "was not run: you ran the same command twice and changed nothing since, so it shows the same again. If its output is "
+    "longer than the console, scroll up over it (scroll X Y 0 -400) and read it, or run only the part you need: no log "
+    "in the same line, and | cut -c1-200 for long lines."
+)
+LOOK_FIRST = (
+    "was not run: the screen is another one since your click. Look at the screenshot first: the prompt in the console "
+    "(root@NAME) says which machine it is. Type only if it is the one this command is for."
 )
 MAX_TOLD = 3  # refused console lines a task goes on after
 
@@ -256,6 +268,9 @@ class WireGate(SafetyGate):
         self.console_app: str | None = None
         self.checked = False  # the first change was looked at twice
         self.tell = ""  # why the last line did not run, when the task goes on
+        self.looks: dict[str, int] = {}  # how often each command ran since the last change
+        self.planned = None  # the frame the line was planned on
+        self.clicked_on = None  # ... and the last click
         self.ran = ""  # what this task ran in consoles
         self.unanswered = False  # nobody answered the last question
         self.approved: tuple | None = None  # a yes for a line that did not run yet
@@ -356,6 +371,15 @@ class WireGate(SafetyGate):
             # What a command does decides, once for the text and its Return.
             self.in_console, self.console_app = True, app
             if text:
+                if await self.moved_on():
+                    self.tell = LOOK_FIRST
+                    return Verdict("deny", "the screen changed after a click")
+                look = same_look((self.console.text or "") + a["text"])
+                if self.looks.get(look) == 2:
+                    self.looks[look] += 1  # said once
+                    self.tell = REPEATED
+                    sent_images.keep_console((self.console.text or "") + a["text"], "repeated: ")
+                    return Verdict("deny", "the same command again")
                 if cmd.verb == "type" and (typed := self.console.as_typed(a["text"])) != a["text"]:
                     a["text"], cmd.raw = typed, f"type {quote(typed)}"  # the client types `raw`
                 why = self.console.ask_type(a["text"], app)
@@ -382,6 +406,16 @@ class WireGate(SafetyGate):
         if not field and self.keys_down(cmd) & {"delete", "forwarddelete"}:
             return Verdict("confirm", "deletes what is selected")
         return Verdict("allow", "names nothing sensitive")
+
+    async def moved_on(self) -> bool:
+        """Whether a click of this very turn led to another screen: what is
+        typed now was meant for one the planner has not seen."""
+        if self.planned is None or self.clicked_on is not self.planned:
+            return False
+        if not await self.s.ring.wait_for(lambda f: f.t > self.clicked_t, 1.5):
+            return False
+        now = self.s.ring.newest()
+        return not circles.alike(circles.thumb(self.planned), circles.thumb(now))
 
     def reported_held(self) -> set[str]:
         """Keys the client says are down (client.state `held`), named as the
@@ -422,10 +456,6 @@ class WireGate(SafetyGate):
         # asks even with confirmations off.
         if (verdict.force or self.only_sensitive) and verdict.reason.removeprefix("target is ") != target:
             what += f" ({verdict.reason})"
-        if self.in_console:
-            typed = cmd.args["text"] if cmd.verb in TEXT_VERBS else ""
-            if line := (self.console.text or "") + typed:
-                sent_images.keep_console(line, "asked: ")
         summary = what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else "")
         if not self.only_sensitive:
             approved = await s.request(
@@ -439,6 +469,10 @@ class WireGate(SafetyGate):
         if known:
             await s.label("Working")
             return True
+        if self.in_console:
+            typed = cmd.args["text"] if cmd.verb in TEXT_VERBS else ""
+            if line := (self.console.text or "") + typed:
+                sent_images.keep_console(line, "asked: ")
         # The task's limits stand still meanwhile: moved now, as they would
         # end it during the wait, and set right after it.
         clock = asyncio.get_running_loop().time
@@ -491,6 +525,8 @@ class WireGate(SafetyGate):
     def follow_console(self, cmd, confirmed):
         """Keep what this task has on the command line, after a line that runs."""
         if cmd.verb in CLICKS or cmd.verb == "open":
+            if self.planned is not None:
+                self.clicked_on, self.clicked_t = self.planned, self.s.clock.now()
             self.console.elsewhere(pastes=cmd.args.get("button", "left") != "left")
         if not self.in_console:
             return
@@ -503,6 +539,10 @@ class WireGate(SafetyGate):
             self.console.key(self.keys_down(cmd))
         if ran:
             self.ran += ran + "\n"
+            if changes(ran):
+                self.looks.clear()
+            elif look := same_look(ran):
+                self.looks[look] = self.looks.get(look, 0) + 1
             sent_images.keep_console(ran)
 
 
@@ -750,6 +790,9 @@ class SessionBrain(Brain):
             return "the last text was refused and is not in any document yet"
         return super()._app_check()
 
+    def _has_changed(self) -> bool:
+        return changes(getattr(self.gate, "ran", ""))
+
     def _leftover(self) -> str | None:
         gate = self.gate
         if self._left_checked or not getattr(gate, "only_sensitive", False):
@@ -855,6 +898,7 @@ class SessionBrain(Brain):
             # Guide mode refuses acting lines before they get a command id.
             return await Brain._dispatch(self, cmd, timing, frame, assessment, plan)
         s = self.executor.s
+        self.gate.planned = frame
         if (self.interrupted.is_set() or self.killswitch.stopped) and not self._releasing:
             self._not_run(cmd)
             if assessment:

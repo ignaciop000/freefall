@@ -45,7 +45,8 @@ from ..typed_text import remember as remember_typed
 from ..typed_text import scrub as scrub_typed
 from ..elements import ElementStore, clean_element
 from ..types import Frame
-from .console import recent_changes
+from ..brain.sent_images import keep_event
+from .console import own_changes, recent_changes
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
 from . import routines
 
@@ -1327,6 +1328,9 @@ class Session:
                             result = await b.run(routine.request)
                 finally:
                     self.planning = None
+                    if self.only_sensitive:
+                        for file, name in sorted({i for _, _, items in own_changes(this_task=True) for i in items}):
+                            keep_event(f"{file}: {name}" if name else file, "in place: ")
             if b.cfg.guide:
                 shown = "; ".join(b.confirmed)
                 self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))

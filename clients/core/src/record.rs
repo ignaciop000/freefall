@@ -39,7 +39,7 @@ fn file_name(at: &str) -> Option<String> {
 }
 
 /// A file this module wrote: the only ones it ever deletes.
-fn is_ours(name: &str) -> bool {
+pub(crate) fn is_ours(name: &str) -> bool {
     name.strip_suffix(".jsonl")
         .and_then(|n| n.split_once('_'))
         .is_some_and(|(day, time)| file_name(&format!("{day} {}", time.replace('-', ":"))).is_some())
@@ -84,6 +84,7 @@ impl Record {
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let file = options.open(dir.join(&name)).ok()?;
+        let _ = crate::diary::update(dir, Some(name.trim_end_matches(".jsonl")));
         prune(dir);
         let record = Record {
             file: RefCell::new(file),
@@ -106,7 +107,11 @@ impl Record {
         if let Some(text) = event["text"].as_str().map(without_typed_text) {
             event["text"] = json!(text);
         }
+        let ends = event["ev"] == "end";
         self.line(event);
+        if ends && let Some(dir) = self.images.parent() {
+            let _ = crate::diary::update(dir, None);
+        }
     }
 
     /// Where the brain puts the screenshots it sends.

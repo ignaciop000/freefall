@@ -206,6 +206,42 @@ def test_away_from_where_it_began_it_still_sees_that_screen_and_checks_its_answe
     assert "You answered 'No veo warnings.'" in sent[2][0]
 
 
+def test_back_where_it_began_it_compares_then_and_now(monkeypatch):
+    # Real case, 2026-12-24 14:20: the critical warning was gone and it did not notice.
+    replies = ["wait 10\n", "wait 10\n", 'say "Se fue uno."\n']
+    brain, sent = away_brain(monkeypatch, replies, ["Scanopy", "Proxmox", "Scanopy"])
+    brain._has_changed = lambda: True
+    asyncio.run(brain.run("corregí estos warnings"))
+    assert "Image 2 is the same window BEFORE" in sent[2][0]
+    assert sent[2][1][1].jpeg == sent[0][1][0].jpeg
+
+
+def test_in_circles_it_checks_before_its_last_word(monkeypatch):
+    as_brain_host(monkeypatch, "macos")
+    replies = [f"click {[300, 100][i % 2]} 20\n" for i in range(40)]
+    brain, _ = guide_brain(replies)
+    brain.cfg.guide, brain.cfg.circles, brain.cfg.max_turns = False, True, 30
+    brain.cfg.app_response_timeout_s = 0.01
+    checks, heard = ["look at the log"], []
+    brain._leftover = lambda: checks.pop() if checks else None
+
+    async def seen(n):
+        heard.append(" ".join(brain.feedback))
+        brain.feedback.clear()
+        brain.ring.push(Frame(picture(n % 2).jpeg, 1280, 720, float(n)))
+        brain._turn_actions = [replies[n - 1].strip()]
+        brain._planned_on = brain.ring.newest()
+        if "ends with this reply" in heard[-1]:
+            brain.said.append("Listo.")
+        return 1, False
+
+    brain._turn = seen
+    result = asyncio.run(brain.run("corregí los avisos"))
+    check = next(i for i, h in enumerate(heard) if "look at the log" in h)
+    last = next(i for i, h in enumerate(heard) if "ends with this reply" in h)
+    assert check + 4 < last and result.summary == "Listo."
+
+
 def docs_brain(monkeypatch, replies, titles, tabs_from=1):
     brain, sent = away_brain(monkeypatch, replies, titles)
     monkeypatch.setattr("freefall.brain.loop.ARRIVE_QUIET_S", 0.01)

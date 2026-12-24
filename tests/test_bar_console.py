@@ -1,11 +1,13 @@
 """The Windows bar in a console: what only reads runs, a change asks once."""
 
 import asyncio
+import io
 import json
 import time
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 
 from freefall.brain import sent_images
 from freefall.commands import parse_line
@@ -16,6 +18,7 @@ from freefall.safety.killswitch import KillSwitch
 from freefall.server.console import SECRETS, UNKNOWN, ConsoleLine, about, own_changes, recent_changes, why_ask
 from freefall.server.dispatch import BAR_WAITS_S, NOBODY, WireGate
 from freefall.server.session import Session
+from freefall.types import Frame
 from brain_host import as_brain_host
 from freefall.providers.fake import FakeProvider
 from test_elements import client
@@ -54,6 +57,8 @@ IN = "pct exec 124 -- sh -lc "
         "curl -s http://192.168.68.112:60072/api/health",
         "curl -sI -m 5 localhost:8080",
         "scanopy-daemon --help 2>&1; printf '%s\\n' '--- refs ---'",
+        "caddy adapt --config /etc/caddy/Caddyfile --pretty 2>&1 | head -n 80",
+        "find /opt/scanopy -maxdepth 2 -type f -name '.env*' -print",
         "find /etc/scanopy -type f -exec ls -l {} \\; 2>/dev/null",
         "find /etc -name '*.conf' -exec grep -H APP_LOG_LEVEL {} +",
         "grep -n '^SCANOPY_CLIENT_IP_SOURCE' /opt/scanopy/.env || true",
@@ -89,6 +94,10 @@ def test_reading_does_not_ask(line):
         'echo "$(rm x)"',
         "cat <(rm x)",
         "find / -delete",
+        "caddy adapt --config x --output /etc/x",
+        "cat $(find / -name .env)",
+        "find / -name .env | while read f; do cat $f; done",
+        "for f in $(find / -name '.env*'); do cat $f; done",
         "find / -exec rm {} \\;",
         "find / -exec ls {} \\; -delete",
         "find / -exec sh -c 'rm $1' sh {} \\;",
@@ -196,6 +205,10 @@ def test_a_file_with_passwords_asks():
         "cat '--exclude=' /etc/shadow ''",
         "cat '--exclude=';cat /etc/shadow;echo ''",
         "cat --exclude=a /x/.env",
+        "find / -name .env | xargs cat",
+        "echo $DB_PASSWORD",
+        "ls /x/.env; cat /x/.e*",
+        "find / -name .env; cat /x/.env",
         "grep -nE '^(SCANOPY_CLIENT_IP_SOURCE|SCANOPY_)' /opt/x/.env",
         "grep SCANOPY /opt/x/.env",
         "grep SCANOPY_DATABASE_URL /opt/x/.env",
@@ -237,6 +250,7 @@ def run(monkeypatch, *lines, answer=True, app="chrome", title="Terminal input", 
         return shown
 
     s.answered_seq = 0
+    s.clock = SimpleNamespace(now=time.monotonic)
     s.ring = SimpleNamespace(newest=lambda: shown, wait_for=wait_for)
 
     async def go():
@@ -505,6 +519,41 @@ def test_it_does_not_finish_with_its_own_change_in_place(monkeypatch):
     # Nothing to do with it: no extra turn.
     _, _, told, _ = asyncio.run(bar_task(monkeypatch, ['type "uptime"\npress return\n', finish]))
     assert len(told) == 2
+
+
+def test_the_same_command_a_third_time_is_told_once(monkeypatch):
+    # Real case, 2026-12-24 14:24: four times, a long log hid what it looked for.
+    look = "type \"printf '%s\\\\n' '--- {} ---'; caddy adapt --config /etc/caddy/Caddyfile | head -n {}\""
+    looks = [x for i in range(4) for x in (look.format(i, 80 + i), "press return")]
+    actions, asked = run(monkeypatch, *looks)
+    assert [a for a in actions[::2]] == ["allow", "allow", "deny", "allow"] and not asked
+    # After a change the same look shows something else.
+    again = [look.format(1, 80), "press return"]
+    actions, _ = run(monkeypatch, *again, *again, 'type "touch /tmp/x"', "press return", *again)
+    assert "deny" not in actions
+
+
+def test_it_does_not_type_on_a_screen_it_has_not_seen(monkeypatch):
+    def screen(shade):
+        out = io.BytesIO()
+        Image.new("L", (64, 64), shade).save(out, "JPEG")
+        return Frame(out.getvalue(), 64, 64, time.monotonic() + 5)
+
+    async def go(before, after, clicks=True):
+        gate = object.__new__(WireGate)
+
+        async def wait_for(predicate, timeout):
+            return after if predicate(after) else None
+
+        gate.s = SimpleNamespace(ring=SimpleNamespace(wait_for=wait_for, newest=lambda: after))
+        gate.planned, gate.clicked_t = before, time.monotonic()
+        gate.clicked_on = before if clicks else None
+        return await gate.moved_on()
+
+    black, white = screen(0), screen(255)
+    assert asyncio.run(go(black, white)) is True
+    assert asyncio.run(go(black, screen(0))) is False
+    assert asyncio.run(go(black, white, clicks=False)) is False
 
 
 def test_a_command_it_asked_for_is_in_the_record(tmp_path, monkeypatch):

@@ -37,7 +37,7 @@ _ANY = frozenset(
     "ls dir cat head tail grep egrep fgrep zgrep zcat wc stat du df free uptime whoami id groups uname pwd echo ps "
     "pgrep netstat lsblk lscpu lsusb lspci lsmod lsof which whereis dig nslookup ping traceroute tracepath nproc "
     "readlink realpath basename dirname cut tr column cmp md5sum sha256sum strings nl tac true false test cd sleep "
-    "jq last who findstr tasklist systeminfo ver pveversion apt-cache snmpget snmpwalk getent".split()
+    "jq clear last who findstr tasklist systeminfo ver pveversion apt-cache snmpget snmpwalk getent".split()
 )
 _CMDLETS = frozenset(
     "get-content get-childitem get-item get-itemproperty get-process get-service get-date get-location get-help "
@@ -268,6 +268,8 @@ def _reads(words: list[_Word], depth: int) -> bool:
         return len(urls) == 1 and _HEALTH.fullmatch(urls[0]) is not None
     if name == "printf":
         return bool(args) and not args[0].startswith("-") and not any(a.expands for a in args)
+    if name == "caddy" and args[:1] == ["adapt"]:
+        return all(re.fullmatch(r"--config|--pretty|/[\w./-]+", a) for a in args[1:])
     if name == "command":
         return args[:1] == ["-v"]
     if name == "journalctl":
@@ -344,6 +346,9 @@ def _shows_files(runs: list[_Word] | None) -> bool:
     return runs[0] != "grep" or any(re.match(r"-\w*v|--invert", a) for a in runs)
 
 
+_FIND_NAME = re.compile(r"-i?name\s+(?:'[\w.*?-]+'|\"[\w.*?-]+\")")
+
+
 def _shows_secret(text: str) -> bool:
     named = _SECRET.search(_LEFT_OUT.sub("", text)) is not None
     if not named and "find" not in text:
@@ -354,6 +359,11 @@ def _shows_secret(text: str) -> bool:
         return True
     if any(_shows_files(_find_runs(words)) for words in commands if "find" in words):
         return True
+    # Only names of files, that nothing else in the line can take on to show them.
+    if not re.search(r"[$`<*?]|\bxargs\b|\bwhile\b|\bread\b", _FIND_NAME.sub("", text)) and all(
+        words[0] in ("find", "ls") for words in commands if _SECRET.search(" ".join(words))
+    ):
+        return False
     return named and any(
         _SECRET.search(_LEFT_OUT.sub("", " ".join(words))) and not _one_setting(words) for words in commands
     )
@@ -416,7 +426,9 @@ is enough: undo it yourself, and not only the last one: every one STILL IN PLACE
 is to put back what was there before, never to try another value: delete the line it added (sed -i '/^NAME=/d' FILE), \
 or rm the file it added. Restart the service and check that the error is gone in the log of the part that reported it. \
 That log is the proof: a page may show the old error for some minutes, so reload it once at most, then finish. Tell the \
-user what you had changed and what you undid. Do not do the same change again."""
+user what you had changed and what you undid. Do not do the same change again. If undoing it brings back what it was \
+made for (a warning that is there again), do not go back and forth: that is a choice for the user, so say what each \
+way costs and which one you left."""
 IN_PLACE, UNDONE = "STILL IN PLACE", "undone"
 
 
@@ -473,7 +485,7 @@ def own_changes(now: float | None = None, this_task: bool = False) -> list[tuple
         for line in ran:
             at, _, command = line.partition(" ")
             if (
-                re.match(r"(asked|refused|checked first): |\[\d+ chars\]$", command)
+                re.match(r"(asked|refused|checked first|repeated|told|in place): |\[\d+ chars\]$", command)
                 or why_ask(command, "chrome") != CHANGES
                 or not changes(command)
             ):
@@ -507,6 +519,14 @@ def about(items: set[tuple[str, str]], text: str) -> bool:
 # Single keys a pager takes: they show another part, or leave it.
 _PAGER = {"q", "space", "b", "f", "g"}
 _MOVES = {"pageup", "pagedown"}
+
+
+def same_look(line: str) -> str:
+    """A command without what does not make it another one: the headings it
+    prints, how many lines of a log it takes."""
+    parts = re.split(r"\s*(?:;|&&)\s*", line.strip())
+    looks = [re.sub(r"-n ?\d+|--lines=\d+", "-n", p) for p in parts if not re.match(r"(printf|echo)\b[^|>]*$", p)]
+    return "; ".join(" ".join(p.split()) for p in looks)
 
 
 class ConsoleLine:

@@ -766,6 +766,7 @@ class Brain:
         self._acted: list[str] = []  # what the turn before this one did
         self._front_title: str | None = None  # the window in front of that turn's screenshot
         self._planned_on: Frame | None = None  # the newest frame of the turn's request
+        self._been_away = False  # another window than the first was in front
         self._console_ran = False  # the turn ended with a Return in a console
         self._last_word = False  # in circles too long: the next reply ends the task
         self._refused_streak = 0  # turns in a row that ran nothing because every line was refused
@@ -2246,6 +2247,10 @@ class Brain:
             if not await self.ring.wait_for(lambda f, seq=seq: f.seq > seq and f.t > since, left):
                 return
 
+    def _has_changed(self) -> bool:
+        """Whether this task changed something in a console."""
+        return False
+
     def _leftover(self) -> str | None:
         """What to check before the task may end, once; None: nothing."""
         return None
@@ -2294,7 +2299,19 @@ class Brain:
         if self._start is None:
             self._start = replace(frame, label=sent_images.START)
         self._away = title != self._start.meta["front_title"]
+        self._been_away = self._been_away or self._away
         if not self._away:
+            if self._been_away and self._has_changed() and not circles.alike(*map(circles.thumb, (self._start, frame))):
+                self.extra_images.append(self._start)
+                then = screens + len(self.extra_images)
+                told = (
+                    f"Image {screens} is this window NOW. Image {then} is the same window BEFORE, when the task began. "
+                    f"Go item by item: what is in image {then} and not in image {screens} is GONE (fixed); what is in both "
+                    f"STAYS; what is only in image {screens} is NEW since your changes. Say it so in your answer. Take "
+                    f"every point from image {screens}."
+                )
+                self.feedback.append(told)
+                sent_images.keep_told(told)
             return
         self.extra_images.append(self._start)
         told = (
@@ -3266,6 +3283,7 @@ class Brain:
                 self._last_word = out_of_turns = True
                 self.feedback.append(circles.LAST_TURN)
                 sent_images.keep_told(circles.LAST_TURN)
+                sent_images.keep_event("sin más turnos o tiempo: que cierre con lo que encontró")
             early = None
             if (
                 self._turn_mutated
@@ -3397,6 +3415,7 @@ class Brain:
                 self._done_summary = None
                 self.feedback.append(told)
                 sent_images.keep_told(told)
+                sent_images.keep_event("repaso antes de terminar")
                 self._log("leftover", turn=turn)
                 await self._settle()
                 continue
@@ -3516,8 +3535,19 @@ class Brain:
                 told = self._circles.turn(self._planned_on, self._turn_actions, self._tab_points)
                 if self._reopened and self._reopens >= 3:
                     told = circles.LAST_WORD
+                if told is circles.LAST_WORD and (check := self._leftover()):
+                    # It goes round because it does not see that it is done,
+                    # or what is missing: that check first, and a new count.
+                    told, self._circles, self._reopens = check, circles.Circles(), 0
                 if told:
                     self._last_word = told is circles.LAST_WORD
+                    sent_images.keep_event(
+                        "va en círculos: que cierre"
+                        if self._last_word
+                        else "va en círculos"
+                        if told is circles.WARNING
+                        else "va en círculos: repaso antes de terminar"
+                    )
                     self.feedback.append(told)
                     sent_images.keep_told(told)
                     self._log("circles", turn=turn, last=self._last_word)

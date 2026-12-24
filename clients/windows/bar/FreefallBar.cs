@@ -584,14 +584,15 @@ public class Bar : Application
         tray.ContextMenu = new Forms.ContextMenu();
         tray.ContextMenu.MenuItems.Add("Open", delegate { ShowBar(); });
         tray.ContextMenu.MenuItems.Add("Task records", delegate { OpenRecords(); });
+        tray.ContextMenu.MenuItems.Add("Task log (bitacora.md)", delegate { OpenRecords("bitacora.md"); });
         tray.ContextMenu.MenuItems.Add("Quit", delegate { if (run != null) run.Kill(); tray.Visible = false; Shutdown(); });
     }
 
     // One file per task, written by the client (core/src/record.rs).
-    static void OpenRecords()
+    static void OpenRecords(string file = null)
     {
         string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".freefall", "bar-tasks");
-        try { Directory.CreateDirectory(dir); Process.Start("explorer.exe", "\"" + dir + "\""); } catch (Exception) { }
+        try { Directory.CreateDirectory(dir); if (file != null && File.Exists(Path.Combine(dir, file))) Process.Start("notepad.exe", "\"" + Path.Combine(dir, file) + "\""); else Process.Start("explorer.exe", "\"" + dir + "\""); } catch (Exception) { }
     }
 
     [STAThread]

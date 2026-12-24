@@ -81,6 +81,19 @@ def keep_console(ran: str, label: str = "") -> None:
         pass  # as in keep
 
 
+def keep_event(what: str, label: str = "told: ") -> None:
+    """Something that happened besides the commands, among them in `console.txt`."""
+    folder = os.environ.get(ENV)
+    if not folder:
+        return
+    try:
+        Path(folder).mkdir(mode=0o700, parents=True, exist_ok=True)
+        with Path(folder, "console.txt").open("a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%H:%M:%S')} {label}{redact(' '.join(what.split()))}\n")
+    except OSError:
+        pass  # as in keep
+
+
 def keep(images: Sequence[Frame]) -> None:
     """One request's pictures: `003_screen-41.jpg` (the frame number the
     record gives for each command), `003_zoom-1.jpg`. Never stops a task."""
