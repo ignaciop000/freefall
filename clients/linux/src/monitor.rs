@@ -43,7 +43,7 @@ pub fn from_raw(evtype: u16, detail: u32, sourceid: u16, escape: &[u32], xtest: 
         _ => return None,
     };
     let tag = if xtest.contains(&sourceid) { EVENT_TAG } else { 0 };
-    Some(UserEvent { kind, tag, t })
+    Some(UserEvent { kind, tag, t, at: None })
 }
 
 /// XTest devices are named "Virtual core XTEST pointer" / "... keyboard".
@@ -115,6 +115,7 @@ pub fn stop_events(t: f64) -> [UserEvent; 2] {
         kind: UserEventKind::KeyDown { escape: true },
         tag: 0,
         t,
+        at: None,
     };
     [esc, esc]
 }
@@ -334,7 +335,8 @@ mod tests {
             &[UserEvent {
                 kind: UserEventKind::KeyDown { escape: true },
                 tag: 0,
-                t: 99.0
+                t: 99.0,
+                at: None
             }],
             &mut a
         ));

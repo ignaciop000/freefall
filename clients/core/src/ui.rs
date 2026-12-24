@@ -106,6 +106,7 @@ pub struct Ui {
     /// The question on screen now.
     shown: RefCell<Option<String>>,
     labels: Cell<usize>,
+    interrupted: Cell<usize>,
     said: Cell<usize>,
     results: Cell<usize>,
     /// The lines of the latest batch by command id, typed text as its length.
@@ -142,6 +143,7 @@ impl Ui {
             stopped: Cell::new(false),
             shown: RefCell::new(None),
             labels: Cell::new(0),
+            interrupted: Cell::new(0),
             said: Cell::new(0),
             results: Cell::new(0),
             lines: RefCell::new(Vec::new()),
@@ -292,6 +294,9 @@ impl Ui {
         c.expire_questions()?;
         for label in &c.labels[self.labels.replace(c.labels.len())..] {
             self.emit(json!({"ev": "status", "text": label}));
+        }
+        for by in &c.interrupted_by[self.interrupted.replace(c.interrupted_by.len())..] {
+            self.note(json!({"ev": "interrupted", "by": by}));
         }
         match event {
             Some(BrainEvent::Commands(batch)) => {

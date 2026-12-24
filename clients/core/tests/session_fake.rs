@@ -459,6 +459,7 @@ fn escape_twice_nacks_and_stops_every_later_command() {
         kind: UserEventKind::KeyDown { escape: true },
         tag: 0,
         t,
+        at: None,
     };
     assert_eq!(c.on_user_event(esc(1.0)).unwrap(), Decision::Ignore);
     assert_eq!(c.on_user_event(esc(1.4)).unwrap(), Decision::KillAll);
@@ -725,6 +726,7 @@ const CLICK: UserEvent = UserEvent {
     kind: UserEventKind::MouseDown,
     tag: 0,
     t: 1.0,
+    at: None,
 };
 
 fn esc(t: f64) -> UserEvent {
@@ -732,6 +734,7 @@ fn esc(t: f64) -> UserEvent {
         kind: UserEventKind::KeyDown { escape: true },
         tag: 0,
         t,
+        at: None,
     }
 }
 
@@ -1404,6 +1407,7 @@ fn drive_waits_for_the_hand_that_answered() {
             kind: UserEventKind::MouseMove,
             tag: 0,
             t,
+            at: None,
         };
         vec![at(1.0), at(1.01), at(1.02), at(1.03)]
     };
@@ -1423,7 +1427,39 @@ fn drive_waits_for_the_hand_that_answered() {
         std::thread::sleep(Duration::from_millis(750));
         c.pump(Duration::from_millis(1)).unwrap();
         assert_eq!(!h.posted.borrow().is_empty(), runs);
+        assert_eq!(c.interrupted_by, if runs { vec![] } else { vec!["mouse button"] });
     }
+}
+
+/// It keeps moving past the first wait: the step waits until it is still.
+#[test]
+fn drive_waits_until_the_hand_that_answered_is_still() {
+    let (mut c, mut brain, h) = drive_session();
+    c.cfg.confirm = ConfirmPolicy::Ask;
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "k", "summary": "click 5 5", "countdown_s": 30.0}),
+    );
+    c.pump(T).unwrap();
+    c.answer("k", true).unwrap();
+    brain.say("computer.commands", json!({"cmds": [cmd("s1", "click 5 5")]}));
+    c.pump(T).unwrap();
+    for i in 0..12 {
+        std::thread::sleep(Duration::from_millis(100));
+        let step = |n: i32| UserEvent {
+            kind: UserEventKind::MouseMove,
+            tag: 0,
+            t: 1.0 + f64::from(i) * 0.1 + f64::from(n) * 0.01,
+            at: Some((100 * i + 30 * n, 5)),
+        };
+        c.set_user_monitor(monitor(vec![(0..3).map(step).collect()]));
+        c.pump(Duration::from_millis(1)).unwrap();
+        assert!(h.posted.borrow().is_empty(), "still moving");
+    }
+    assert!(c.interrupted_by.is_empty());
+    std::thread::sleep(Duration::from_millis(550));
+    c.pump(Duration::from_millis(1)).unwrap();
+    assert!(!h.posted.borrow().is_empty());
 }
 
 fn login_session(mode: Mode) -> (Client<MemTransport>, Brain, FakeHandles) {

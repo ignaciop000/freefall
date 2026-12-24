@@ -69,6 +69,8 @@ pub struct UserEvent {
     /// The tag the OS reports for the event (`EVENT_TAG` for agent input).
     pub tag: i64,
     pub t: f64,
+    /// Where the pointer is, in screen pixels, when the OS says it.
+    pub at: Option<(i32, i32)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,8 +85,13 @@ pub enum Decision {
 #[derive(Debug, Clone, Default)]
 pub struct InputArbiter {
     pub kill: KillSwitch,
-    moves: Vec<f64>,
+    moves: Vec<(f64, Option<(i32, i32)>)>,
 }
+
+/// How far the user's hand moves the pointer, within `HAND_S`, to take over: a
+/// knock on the desk or a hand let go of the mouse is less.
+const HAND_PX: f64 = 40.0;
+const HAND_S: f64 = 0.5;
 
 impl InputArbiter {
     pub fn new() -> Self {
@@ -95,6 +102,8 @@ impl InputArbiter {
     }
     pub fn observe(&mut self, e: UserEvent, agent_busy: bool) -> Decision {
         if e.tag == EVENT_TAG {
+            // The agent put the pointer elsewhere: the way there is not the user's.
+            self.moves.clear();
             return Decision::Ignore;
         }
         if let UserEventKind::KeyDown { escape: true } = e.kind {
@@ -113,9 +122,14 @@ impl InputArbiter {
         match e.kind {
             UserEventKind::KeyDown { .. } | UserEventKind::MouseDown | UserEventKind::Scroll => Decision::Interrupt,
             UserEventKind::MouseMove => {
-                self.moves.retain(|t| e.t - t <= 0.25);
-                self.moves.push(e.t);
-                if self.moves.len() >= 3 {
+                let within = if e.at.is_some() { HAND_S } else { 0.25 };
+                self.moves.retain(|(t, _)| e.t - t <= within);
+                self.moves.push((e.t, e.at));
+                let far = |(_, from): &(f64, Option<(i32, i32)>)| match (*from, e.at) {
+                    (Some(a), Some(b)) => f64::from(b.0 - a.0).hypot(f64::from(b.1 - a.1)) >= HAND_PX,
+                    _ => true, // unknown: any three moves
+                };
+                if self.moves.len() >= 3 && self.moves.iter().any(far) {
                     Decision::Interrupt
                 } else {
                     Decision::Ignore
@@ -169,6 +183,7 @@ mod tests {
             kind: UserEventKind::KeyDown { escape },
             tag: 0,
             t,
+            at: None,
         }
     }
 
@@ -188,6 +203,7 @@ mod tests {
             kind: UserEventKind::MouseDown,
             tag: EVENT_TAG,
             t: 0.0,
+            at: None,
         };
         assert_eq!(a.observe(ours, true), Decision::Ignore);
         assert_eq!(
@@ -195,7 +211,8 @@ mod tests {
                 UserEvent {
                     kind: UserEventKind::MouseDown,
                     tag: 0,
-                    t: 0.1
+                    t: 0.1,
+                    at: None
                 },
                 true
             ),
@@ -206,10 +223,35 @@ mod tests {
             kind: UserEventKind::MouseMove,
             tag: 0,
             t,
+            at: None,
         };
         assert_eq!(a.observe(mv(1.0), true), Decision::Ignore);
         assert_eq!(a.observe(mv(1.1), true), Decision::Ignore);
         assert_eq!(a.observe(mv(1.2), true), Decision::Interrupt);
+    }
+
+    #[test]
+    fn a_knocked_mouse_is_no_takeover_and_a_moved_one_is() {
+        let mv = |t: f64, x, tag| UserEvent {
+            kind: UserEventKind::MouseMove,
+            tag,
+            t,
+            at: Some((x, 500)),
+        };
+        let mut a = InputArbiter::new();
+        for i in 0..200 {
+            let e = mv(f64::from(i) * 0.01, 300 + i % 4, 0);
+            assert_eq!(a.observe(e, true), Decision::Ignore, "trembling in place");
+        }
+        // The agent moves the pointer far between two of them.
+        assert_eq!(a.observe(mv(2.0, 1500, EVENT_TAG), true), Decision::Ignore);
+        assert_eq!(a.observe(mv(2.01, 1501, 0), true), Decision::Ignore);
+        assert_eq!(a.observe(mv(2.02, 1502, 0), true), Decision::Ignore);
+        assert_eq!(a.observe(mv(2.03, 1503, 0), true), Decision::Ignore);
+        let d: Vec<_> = (1..6)
+            .map(|i| a.observe(mv(2.03 + f64::from(i) * 0.02, 1503 + 15 * i, 0), true))
+            .collect();
+        assert!(d.contains(&Decision::Interrupt), "a hand that takes the mouse");
     }
 
     #[test]

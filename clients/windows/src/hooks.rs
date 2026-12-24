@@ -53,6 +53,7 @@ pub fn hooks_lost(t: f64) -> [UserEvent; 2] {
         kind: UserEventKind::KeyDown { escape: true },
         tag: 0,
         t,
+        at: None,
     };
     [esc(t), esc(t + 0.01)]
 }
@@ -81,6 +82,7 @@ pub fn keyboard(wparam: u32, vk: u32, extra: usize, t: f64) -> Option<UserEvent>
         kind,
         tag: extra as i64,
         t,
+        at: None,
     })
 }
 
@@ -97,6 +99,7 @@ pub fn mouse(wparam: u32, extra: usize, t: f64) -> Option<UserEvent> {
         kind,
         tag: extra as i64,
         t,
+        at: None,
     })
 }
 

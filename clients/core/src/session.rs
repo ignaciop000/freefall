@@ -148,6 +148,9 @@ const KEEP_FRAMES: usize = 512;
 const FILLED_DOCUMENT: &str = "filled_document";
 /// How long Drive waits after an answer in the window before it acts.
 const SETTLE: Duration = Duration::from_millis(700);
+/// And until the mouse has been still this long, but no longer than `HAND`.
+const STILL: Duration = Duration::from_millis(500);
+const HAND: Duration = Duration::from_secs(5);
 const KEEP_TABLES: usize = 8;
 
 /// A browser tab in the pixels of the frame; None when it is not in it.
@@ -221,6 +224,8 @@ pub struct Client<T: Transport> {
     wake: Option<Instant>,
     /// Drive runs no command before this (`settling`).
     settle: Option<Instant>,
+    /// The hand that answered may move until then (`HAND`), or until a command runs.
+    hand: Option<Instant>,
     /// Results not sent yet.
     finished: Vec<CommandResult>,
     stopped: bool,
@@ -243,6 +248,8 @@ pub struct Client<T: Transport> {
     pub log: Vec<String>,
     pub said: Vec<String>,
     pub labels: Vec<String>,
+    /// What the user did each time they took over, for the task's record.
+    pub interrupted_by: Vec<&'static str>,
     pub results: Vec<CommandResult>,
     /// Local Windows diagnostics, kept separate from the session log and wire results.
     refusals: Vec<InputRefusal>,
@@ -268,6 +275,8 @@ impl<T: Transport> Client<T> {
             queue: VecDeque::new(),
             wake: None,
             settle: None,
+            hand: None,
+            interrupted_by: Vec::new(),
             finished: Vec::new(),
             stopped: false,
             questions: VecDeque::new(),
@@ -648,6 +657,7 @@ impl<T: Transport> Client<T> {
         let now = Instant::now();
         if self.cfg.mode == Mode::Drive {
             self.settle = Some(now + SETTLE);
+            self.hand = Some(now + HAND);
         }
         self.reply(&r, yes && !self.stopped && now < until)
     }
@@ -683,6 +693,7 @@ impl<T: Transport> Client<T> {
                 }
                 self.wake = None;
             }
+            (self.settle, self.hand) = (None, None);
             let result = self.execute(&c);
             self.finished.push(result);
             self.queue.pop_front();
@@ -1108,12 +1119,28 @@ impl<T: Transport> Client<T> {
     /// guide mode (the user keeps working elsewhere there). Esc twice applies
     /// in every mode. Both let go of whatever the agent holds.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
-        if e.kind == safety::UserEventKind::MouseMove && self.settling() {
-            return Ok(Decision::Ignore); // the hand that just clicked Yes; nothing runs yet
+        if e.kind == safety::UserEventKind::MouseMove
+            && e.tag != safety::EVENT_TAG
+            && let Some(hand) = self.hand
+            && Instant::now() < hand
+        {
+            // The hand that just clicked Yes; nothing runs until it is still.
+            let still = (Instant::now() + STILL).min(hand);
+            self.settle = self.settle.max(Some(still));
+            return Ok(Decision::Ignore);
         }
         let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
         let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());
         let d = self.arbiter.observe(e, busy);
+        if d != Decision::Ignore {
+            self.interrupted_by.push(match e.kind {
+                _ if d == Decision::KillAll => "Esc twice",
+                safety::UserEventKind::MouseMove => "mouse moved",
+                safety::UserEventKind::MouseDown => "mouse button",
+                safety::UserEventKind::Scroll => "mouse wheel",
+                _ => "key",
+            });
+        }
         let scope = match d {
             Decision::Ignore => return Ok(d),
             Decision::Interrupt => NackScope::UserInput,
