@@ -194,6 +194,8 @@ class WireGate(SafetyGate):
         self.line = session.typed_line
         self.only_sensitive = live and session.mode == "drive" and getattr(session, "only_sensitive", False)
         self.context = ""
+        self.filled_document = False  # the client refused to type in one
+        self.all_selected = False
 
     async def assess(self, cmd, frame=None, context="", *args, **kwargs):
         self.context = context
@@ -223,6 +225,16 @@ class WireGate(SafetyGate):
             return Verdict("confirm", f"always asks: {why}", force=True)
         if rule is not None:
             return rule
+        keys = self.keys_down(cmd)
+        all_selected, self.all_selected = self.all_selected, keys == {"control", "a"}
+        if keys == {"control", "n"}:
+            self.filled_document = False
+        if {"control", "s"} <= keys:
+            return Verdict("confirm", "saves over the open file")
+        if all_selected and keys & {"delete", "forwarddelete"} or keys == {"control", "x"}:
+            return Verdict("confirm", "deletes what is selected")
+        if self.filled_document and (text or presses_return(cmd)):
+            return Verdict("confirm", "it writes in a document that already has text")
         field = bool(els) and els[0].get("role") in TEXT_INPUT_ROLES
         returns = presses_return(cmd)
         presses = cmd.verb in CLICKS or presses_focus(cmd)
@@ -289,7 +301,7 @@ class WireGate(SafetyGate):
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
         # Credentials, a signature, a payment or a second send: say which, it
         # asks even with confirmations off.
-        if verdict.force and verdict.reason != target:
+        if (verdict.force or self.only_sensitive) and verdict.reason.removeprefix("target is ") != target:
             what += f" ({verdict.reason})"
         approved = await s.request(
             key,
@@ -508,11 +520,16 @@ RECOVERY_HINTS = {
     "does. Click it by its position, or type into it with type #N; for a password field, click it, then type "
     '(type "text", not type #N); if it really needs focus, say so with say and ask the user to switch to Drive '
     "mode.",
+    "filled_document": "the document in front already has text that is the user's. Nothing was typed. Press ctrl+n for a "
+    "new one and look at the screenshot before typing. Only if the task is to change this very document, type again: "
+    "the user is asked first.",
     "hidden_window": "a window that is not in the screenshot (the Freefall bar or a password manager) covers that "
     "spot or has the keyboard. Nothing was sent. Reach it another way, or ask the user with say to move that window.",
 }
 # In Drive only refusals that sent no click and no key.
-DRIVE_RECOVERIES = frozenset({"hidden_window", "open_not_found", "open_ambiguous", "open_blocked", "open_timeout"})
+DRIVE_RECOVERIES = frozenset(
+    {"filled_document", "hidden_window", "open_not_found", "open_ambiguous", "open_blocked", "open_timeout"}
+)
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
 
@@ -700,6 +717,8 @@ class SessionBrain(Brain):
                 # The client refused the line and posted nothing: tell the
                 # planner why and let it try another way on the next turn.
                 self._recoveries += 1
+                if error == "filled_document":
+                    self.gate.filled_document = True
                 self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
             else:
                 self.killswitch.trigger(timing.extra.get("stop_reason") or "command failed or denied")

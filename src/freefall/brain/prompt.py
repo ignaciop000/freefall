@@ -144,7 +144,7 @@ _WINDOWS_START_LINE = (
 )
 _WINDOWS_OPEN_LINES = """- To open a web page, write open "https://..." (it opens in the user's browser). To open an app or a folder, or to switch to an app, write open "Name" (open "Notepad", open "Downloads"). Never use Start, alt+tab or the address bar for that.
 - The window in front when a task starts is the user's own work, often a terminal. Never type or press keys in it unless the task is about it: open what the task needs first, end the turn, and type only once the screenshot shows that window in front.
-- An editor often opens with the user's last file (Notepad does). To write something new, press ctrl+n first and end the turn; never add to a file the task does not name.
+- An editor often opens with the user's last file (Notepad does). To write something new, press ctrl+n first and end the turn; never add to a file the task does not name, and never save unless the task asks to.
 - Once a browser is in front, ctrl+l focuses its address bar and ctrl+t opens a new tab."""
 WINDOWS_OPEN_COMMAND_LINE = (
     'open "https://example.com" (open a web page in the browser; encode spaces as %20)\n'

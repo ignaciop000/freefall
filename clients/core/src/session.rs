@@ -138,6 +138,8 @@ fn leaves_field_then_types(line: &Line) -> bool {
 }
 
 const KEEP_FRAMES: usize = 16;
+/// The document in front has text the user did not say to add to. Nothing was typed.
+const FILLED_DOCUMENT: &str = "filled_document";
 /// How long Drive waits after an answer in the window before it acts.
 const SETTLE: Duration = Duration::from_millis(700);
 const KEEP_TABLES: usize = 8;
@@ -210,6 +212,8 @@ pub struct Client<T: Transport> {
     /// The last element line acted on a password field (`focus #N`,
     /// `press #N`, a confirmed `type #N`).
     secure_focus: bool,
+    /// Documents this session began, or may write in (`Input::document`).
+    own_documents: Vec<isize>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -245,6 +249,7 @@ impl<T: Transport> Client<T> {
             monitor: None,
             clicked: None,
             secure_focus: false,
+            own_documents: Vec::new(),
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -738,6 +743,18 @@ impl<T: Transport> Client<T> {
                 || (into_focused_field(&line) && self.types_into_secure()))
         {
             return Err(privacy::SECURE_FIELD.into());
+        }
+        // Notepad opens with the user's last file: a task wrote its list over
+        // one and saved it. Text the user has there is theirs to give.
+        if self.names_landings()
+            && into_focused_field(&line)
+            && let Some((document, filled)) = self.b.input.document()
+            && !self.own_documents.contains(&document)
+        {
+            if filled && c.confirmed != Some(true) {
+                return Err(FILLED_DOCUMENT.into());
+            }
+            self.own_documents.push(document);
         }
         let via = self.post(&c.cmd_id, &events, target)?;
         match line {

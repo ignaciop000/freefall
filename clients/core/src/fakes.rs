@@ -142,9 +142,13 @@ pub struct FakeInput {
     /// Every release, with what it let go of.
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
     pub fail_after: Rc<RefCell<Option<usize>>>,
+    pub document: Rc<RefCell<Option<(isize, bool)>>>,
 }
 
 impl Input for FakeInput {
+    fn document(&self) -> Option<(isize, bool)> {
+        *self.document.borrow()
+    }
     fn name(&self) -> &'static str {
         "fake"
     }
@@ -245,6 +249,7 @@ pub struct FakeHandles {
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
     pub ax_reads: Rc<RefCell<Vec<TargetBinding>>>,
     pub ax_fail: Rc<RefCell<Option<String>>>,
+    pub document: Rc<RefCell<Option<(isize, bool)>>>,
     /// What every step lands on (`Accessibility::landing`).
     pub landing: Rc<RefCell<Vec<AxElement>>>,
     /// The app in front (`Accessibility::front`).
@@ -281,6 +286,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         tree: ax.tree.clone(),
         acted: ax.acted.clone(),
         ax_reads: ax.reads.clone(),
+        document: input.document.clone(),
         landing: ax.landing.clone(),
         front: ax.front.clone(),
         ax_fail: ax.fail.clone(),

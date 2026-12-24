@@ -82,6 +82,12 @@ pub trait Input {
         mode: Mode,
         target: Option<TargetBinding>,
     ) -> Result<&'static str, String>;
+    /// Drive: the text document that has the keyboard, by a number that stays
+    /// the same while it is open, and whether it has text in it. None (the
+    /// default): not a document this backend can tell.
+    fn document(&self) -> Option<(isize, bool)> {
+        None
+    }
     /// Keys and buttons the agent holds down now (`plan::Held::names`). A
     /// backend that posts system input tracks them, leaves them out of its
     /// "user holds a modifier" check, and lets go of them in `release_all`.

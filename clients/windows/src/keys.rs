@@ -188,6 +188,29 @@ pub fn typed(text: &str) -> Vec<Typed> {
 /// a line takes at most about 15 s, inside its 30 s wait for the command.
 pub const TYPE_GAP_MS: u64 = 15;
 
+pub const ES_MULTILINE: u32 = 0x0004;
+const ES_PASSWORD: u32 = 0x0020;
+const ES_READONLY: u32 = 0x0800;
+
+/// Classic edit controls, by window class.
+pub fn is_edit(class: &str) -> bool {
+    let class = class.to_ascii_lowercase();
+    class == "edit" || class.starts_with("richedit")
+}
+
+/// `text` as an edit control of this `style` takes it in one message, or
+/// None when it has to be typed: one character, a password or read-only
+/// field, or a key in it (Tab, Return in a one-line field) that does more
+/// than write.
+pub fn insertable(text: &str, style: u32) -> Option<String> {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let keys = |c: char| c.is_control() && !(c == '\n' && style & ES_MULTILINE != 0);
+    if style & (ES_PASSWORD | ES_READONLY) != 0 || text.chars().nth(1).is_none() || text.chars().any(keys) {
+        return None;
+    }
+    Some(text.replace('\n', "\r\n"))
+}
+
 /// Drive mode types one character per SendInput call, with [`TYPE_GAP_MS`]
 /// between characters: each `Unicode` event becomes one event per character
 /// with a pause between them, and `drive` sends each run between pauses as
@@ -640,6 +663,24 @@ pub fn records_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_text_goes_into_an_edit_control_whole() {
+        assert!(is_edit("Edit") && is_edit("RichEditD2DPT") && !is_edit("Chrome_RenderWidgetHostHWND"));
+        let many = ES_MULTILINE;
+        assert_eq!(insertable("a\nb\r\nc", many).as_deref(), Some("a\r\nb\r\nc"));
+        assert_eq!(insertable("título", 0).as_deref(), Some("título"));
+        for (text, style) in [
+            ("a", many),
+            ("a\tb", many),
+            ("a\u{1b}b", many),
+            ("a\nb", 0),
+            ("ab", ES_PASSWORD),
+            ("ab", many | ES_READONLY),
+        ] {
+            assert_eq!(insertable(text, style), None, "{text:?} {style:#x}");
+        }
+    }
 
     #[test]
     fn named_letters_function_and_layout_keys() {

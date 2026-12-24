@@ -1637,3 +1637,28 @@ fn unknown_focus_types_when_only_sensitive_steps_ask_and_a_password_still_does_n
     h.tree.borrow_mut()[1].focused = true;
     assert_eq!(sent("n4", "type \"y\""), "secure_field", "a password field");
 }
+
+#[test]
+fn a_document_with_text_in_it_is_not_written_in_without_a_yes() {
+    let (mut c, mut brain, h) = drive_session();
+    c.cfg.only_sensitive = true;
+    let mut sent = |id: &str, line: &str, yes: bool| {
+        let mut cmd = cmd(id, line);
+        cmd["confirmed"] = json!(yes);
+        let r = command(&mut brain, &mut c, json!([cmd]));
+        r[0]["error"].as_str().unwrap_or("sent").to_string()
+    };
+    *h.document.borrow_mut() = Some((1, true));
+    assert_eq!(sent("f1", "type \"y\"", false), "filled_document");
+    assert_eq!(sent("f2", "press return", false), "filled_document");
+    assert!(h.posted.borrow().is_empty());
+    assert_eq!(sent("f3", "press ctrl+n", false), "sent");
+    *h.document.borrow_mut() = Some((2, false));
+    assert_eq!(sent("f4", "type \"y\"", false), "sent", "a new one");
+    *h.document.borrow_mut() = Some((2, true));
+    assert_eq!(sent("f5", "type \"z\"", false), "sent", "the text there is its own");
+    *h.document.borrow_mut() = Some((1, true));
+    assert_eq!(sent("f6", "type \"y\"", false), "filled_document");
+    assert_eq!(sent("f7", "type \"y\"", true), "sent", "the user said yes");
+    assert_eq!(sent("f8", "type \"z\"", false), "sent");
+}

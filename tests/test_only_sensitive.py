@@ -76,7 +76,7 @@ def outcome(line, els=(), app="notepad", task="abrí el Bloc de notas y escribí
         ("press return", [field("Buscar")]),
         ("press space", [button("Reproducir")]),
         ("press backspace", [field("Editor de texto", "document")]),
-        ("press ctrl+s", []),
+        ("press ctrl+a", [field("Editor de texto", "document")]),
         ("press win", []),
         ('open "Notepad"', []),
     ],
@@ -108,6 +108,7 @@ def test_everyday_steps_run(line, els):
         ('type "4111"', [field("Número de tarjeta")]),
         ("press delete", [{"role": "row", "title": "Informe.docx"}]),
         ("press alt+f4", []),
+        ("press ctrl+s", [field("Editor de texto", "document")]),
         ("press ctrl+enter", [field("Cuerpo", "document")]),
     ],
 )
@@ -150,3 +151,26 @@ def test_only_the_whole_screen_windows_client_is_told_to_open_pages():
     assert "Press win to open Start" in system_prompt(platform="windows", app_client=True)
     assert system_prompt(platform="linux", opens=True) == system_prompt(platform="linux")
     assert system_prompt(platform="windows", opens=True, guide=True) == system_prompt(platform="windows", guide=True)
+
+
+def test_a_document_of_the_users_is_neither_cleared_nor_written_in_unasked():
+    doc = [field("Editor de texto", "document")]
+
+    def run(*lines, filled=False):
+        async def landing(at=None):
+            return "notepad", doc
+
+        s = SimpleNamespace(cfg=Config(), mode="drive", state={}, held=set(), typed_line=TypedLine())
+        s.platform, s.confirmations, s.only_sensitive, s.landing = "windows", True, True, landing
+        gate = WireGate(s, LocalDecider())
+        gate.filled_document = filled
+
+        async def go():
+            return [(await gate.sensitive(c, await gate.assess(c, None, ""))).action for c in map(parse_line, lines)]
+
+        return asyncio.run(go())
+
+    assert run("press ctrl+a", "press backspace") == ["allow", "confirm"]
+    assert run("press ctrl+a", "press right", "press backspace") == ["allow", "allow", "allow"]
+    assert run('type "hola"', filled=True) == ["confirm"]
+    assert run("press ctrl+n", 'type "hola"', filled=True) == ["allow", "allow"]

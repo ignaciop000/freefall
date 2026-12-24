@@ -19,8 +19,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     KEYBDINPUT, MAPVK_VK_TO_VSC, MOUSE_EVENT_FLAGS, MOUSEINPUT, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VkKeyScanExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GUITHREADINFO, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowThreadProcessId,
-    PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
+    GUITHREADINFO, GWL_STYLE, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowLongPtrW,
+    GetWindowThreadProcessId, PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_GETTEXTLENGTH, WindowFromPoint,
 };
 
 use super::{monitor, probe};
@@ -209,7 +210,62 @@ fn layout_fn(layout: HKL) -> impl Fn(char) -> Option<i16> {
     }
 }
 
+/// From winuser.h; the crate has it only with all of its common controls.
+const EM_REPLACESEL: u32 = 0x00C2;
+
+/// The classic edit control that has the keyboard, with its style. Notepad,
+/// WordPad and most small editors are one; a browser or Word is not.
+fn edit_in_front() -> Option<(HWND, u32)> {
+    let mut gui = GUITHREADINFO {
+        cbSize: size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: plain queries; a null or stale window yields nothing.
+    unsafe {
+        let thread = GetWindowThreadProcessId(GetForegroundWindow(), None);
+        if thread == 0 || GetGUIThreadInfo(thread, &mut gui).is_err() {
+            return None;
+        }
+        let h = gui.hwndFocus;
+        keys::is_edit(&probe::class_name(h)).then(|| (h, GetWindowLongPtrW(h, GWL_STYLE) as u32))
+    }
+}
+
+/// A message to another program's window, which may hang.
+fn ask(h: HWND, msg: u32, wparam: usize, lparam: isize) -> Result<usize, String> {
+    let mut answer = 0usize;
+    // SAFETY: a valid out pointer; a string in `lparam` outlives the call.
+    let done = unsafe {
+        SendMessageTimeoutW(
+            h,
+            msg,
+            WPARAM(wparam),
+            LPARAM(lparam),
+            SMTO_ABORTIFHUNG,
+            5000,
+            Some(&mut answer),
+        )
+    };
+    if done.0 == 0 {
+        return Err("input: the window with the keyboard does not answer".into());
+    }
+    Ok(answer)
+}
+
 impl WinInput {
+    /// A whole text into an edit control at once, as one step to undo. Typed
+    /// one character at a time, Windows 11 Notepad repeats and loses letters,
+    /// and the rest goes elsewhere when another window comes forward.
+    fn insert(events: &[PlannedEvent]) -> Option<Result<&'static str, String>> {
+        let [PlannedEvent::Unicode { text }] = events else {
+            return None;
+        };
+        let (h, style) = edit_in_front()?;
+        let text = keys::insertable(text, style)?;
+        let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
+        Some(ask(h, EM_REPLACESEL, 1, wide.as_ptr() as isize).map(|_| "hid-events"))
+    }
+
     fn drive(&mut self, events: &[PlannedEvent], target: Option<TargetBinding>) -> Result<&'static str, String> {
         // SAFETY: GetAsyncKeyState only reads key state.
         keys::modifier_guard(
@@ -240,6 +296,11 @@ impl WinInput {
             // Whole screen: never where the screenshots show nothing.
             let seen = |x: f64, y: f64| !probe::unseen(window_at(x, y));
             keys::require_on_target(events, cursor, &seen, !probe::unseen(front)).map_err(|_| keys::HIDDEN_WINDOW)?;
+        }
+        if self.held.is_empty()
+            && let Some(done) = Self::insert(events)
+        {
+            return done;
         }
         let (screen, front_layout) = screen_and_layout();
         let layout = self.held_layout.for_batch(front_layout);
@@ -288,6 +349,16 @@ impl Input for WinInput {
             Mode::Drive => self.drive(events, target),
             Mode::DryRun | Mode::Guide => Err("bad_command: nothing is posted in this mode".into()),
         }
+    }
+
+    fn document(&self) -> Option<(isize, bool)> {
+        let (h, style) = edit_in_front()?;
+        if style & keys::ES_MULTILINE == 0 {
+            return None;
+        }
+        // No answer: as if it had text.
+        let filled = ask(h, WM_GETTEXTLENGTH, 0, 0).map_or(true, |n| n > 0);
+        Some((h.0 as isize, filled))
     }
 
     fn held(&self) -> Vec<String> {

@@ -109,7 +109,9 @@ asks only when the task itself is about something sensitive. No answer in 60
 seconds is a no. Esc twice stops it, except while a window running as
 administrator has focus; so does moving the mouse while it acts. It can open
 apps from the Start menu, folders, and web pages in your browser (`open`), but no
-consoles, and typing in one always asks. For a plan
+consoles, and typing in one always asks. Text goes into Notepad and other edit
+controls whole, not letter by letter. It does not write in a document that already
+has text, nor save, without asking. For a plan
 without clicks, or for one app only, use `freefall-windows` in a terminal.
 
 The round button at its corner hides it; a running task goes on. The bar comes
