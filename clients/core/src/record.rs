@@ -50,7 +50,7 @@ fn is_ours(name: &str) -> bool {
 fn remove_images(folder: &Path) {
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let path = entry.path();
-        if path.extension().is_some_and(|e| e == "jpg") {
+        if path.extension().is_some_and(|e| e == "jpg" || e == "txt") {
             let _ = std::fs::remove_file(path);
         }
     }
@@ -176,11 +176,11 @@ mod tests {
             std::fs::write(images.join("001_screen-1.jpg"), "x").unwrap();
             std::fs::write(d.join(name), "x").unwrap();
         }
-        std::fs::write(d.join("2026-12-01_00-00-07").join("mine.txt"), "x").unwrap();
+        std::fs::write(d.join("2026-12-01_00-00-07").join("mine.doc"), "x").unwrap();
         prune(&d);
         assert!(d.join("0000 mine.txt").is_file());
         assert!(!d.join("2026-12-01_00-00-04.jsonl").exists() && d.join("2026-12-01_00-00-05.jsonl").exists());
-        assert!(d.join("2026-12-01_00-00-07").join("mine.txt").is_file());
+        assert!(d.join("2026-12-01_00-00-07").join("mine.doc").is_file());
         // The records, my file, the newest folders and the one with my file in it.
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), KEEP + 1 + KEEP_IMAGES + 1);
         std::fs::remove_dir_all(d).unwrap();

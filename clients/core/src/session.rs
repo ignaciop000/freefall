@@ -149,6 +149,25 @@ const FILLED_DOCUMENT: &str = "filled_document";
 /// How long Drive waits after an answer in the window before it acts.
 const SETTLE: Duration = Duration::from_millis(700);
 const KEEP_TABLES: usize = 8;
+
+/// A browser tab in the pixels of the frame; None when it is not in it.
+fn tab((title, r, shown): &(String, [f64; 4], bool), m: Mapping) -> Option<AxElement> {
+    let (sx, sy) = (m.frame[0] as f64 / m.region[2], m.frame[1] as f64 / m.region[3]);
+    let (x, y) = ((r[0] - m.region[0]) * sx, (r[1] - m.region[1]) * sy);
+    let (w, h) = (r[2] * sx, r[3] * sy);
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    let inside = cx >= 0.0 && cy >= 0.0 && cx < m.frame[0] as f64 && cy < m.frame[1] as f64;
+    (inside && w >= 1.0 && h >= 1.0 && !title.trim().is_empty()).then(|| AxElement {
+        role: "tab".into(),
+        title: Some(title.trim().chars().take(100).collect()),
+        value: shown.then(|| "selected".into()),
+        x: x.round() as i64,
+        y: y.round() as i64,
+        w: w.round() as i64,
+        h: h.round() as i64,
+        ..Default::default()
+    })
+}
 const NO_LAUNCHER: &str = "bad_command: this client cannot open apps or folders yet";
 
 const POINTER_REFUSAL_HINT: &str =
@@ -535,6 +554,22 @@ impl<T: Transport> Client<T> {
             BrainEvent::ConfirmRequest(r) => {
                 let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
                 self.reply(r, approved)?;
+            }
+            BrainEvent::AxQuery(q) if q.tabs => {
+                let last = self.frames.back().map(|(_, m)| *m);
+                let elements = match last {
+                    Some(m) if self.names_landings() => self.b.ax.tabs().iter().filter_map(|t| tab(t, m)).collect(),
+                    _ => Vec::new(),
+                };
+                self.send(
+                    ev::AX_RESULT,
+                    &AxResult {
+                        query_id: q.query_id.clone(),
+                        app: None,
+                        elements,
+                        frame: last.map(|m| m.frame),
+                    },
+                )?;
             }
             BrainEvent::AxQuery(q) if (q.focus || q.at.is_some()) && self.names_landings() => {
                 let last = self.frames.back().map(|(_, m)| *m);

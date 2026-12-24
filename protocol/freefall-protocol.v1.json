@@ -538,7 +538,7 @@
       "x-events": ["ax.query"], "x-direction": "brain-to-client", "x-swift": "AXQuery",
       "description": "Only sent to clients whose session.create capabilities include ax.query. The answer holds only the bound target app's elements, or the frontmost app's in a session without a target.",
       "type": "object", "required": ["query_id"], "additionalProperties": false,
-      "properties": {"query_id": {"type": "string"}, "app": {"type": ["string", "null"]}, "at": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2, "description": "Only what is under this point of the frame. Sent only in an only_sensitive session, for the safety gate."}, "focus": {"type": "boolean", "description": "Only what has the keyboard focus. Sent as at is."}},
+      "properties": {"query_id": {"type": "string"}, "app": {"type": ["string", "null"]}, "at": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2, "description": "Only what is under this point of the frame. Sent only in an only_sensitive session, for the safety gate."}, "focus": {"type": "boolean", "description": "Only what has the keyboard focus. Sent as at is."}, "tabs": {"type": "boolean", "description": "Only the tabs of the browser in front, left to right (value: selected for the one shown), for the planner. Sent only in an only_sensitive session."}},
       "examples": [{"query_id": "ax_1"}]
     }
   }

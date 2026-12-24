@@ -64,6 +64,12 @@ pub trait Accessibility {
     fn front_title(&self) -> Option<String> {
         None
     }
+    /// Whole-screen Drive: the tabs of the browser in front, left to right:
+    /// title, `[x, y, w, h]` in global points, and whether it is the one shown.
+    /// Nothing (the default): no browser in front, or unknown.
+    fn tabs(&mut self) -> Vec<(String, [f64; 4], bool)> {
+        Vec::new()
+    }
     /// Whole-screen Drive: what a click at `at` (global points) or, with
     /// None, a key lands on in whatever app is there: the app's name, then the
     /// element and the control around it, by role and name only. For the

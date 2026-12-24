@@ -23,10 +23,11 @@ use windows::Win32::UI::Accessibility::{
     IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
     IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Element, TreeScope_Subtree,
     UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId,
-    UIA_ExpandCollapsePatternId, UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId, UIA_InvokePatternId,
-    UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId,
-    UIA_NamePropertyId, UIA_NativeWindowHandlePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId,
-    UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId, UIA_WindowIsModalPropertyId,
+    UIA_DocumentControlTypeId, UIA_ExpandCollapsePatternId, UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId,
+    UIA_InvokePatternId, UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId,
+    UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId, UIA_NativeWindowHandlePropertyId, UIA_PROPERTY_ID,
+    UIA_ProcessIdPropertyId, UIA_SelectionItemIsSelectedPropertyId, UIA_SelectionItemPatternId,
+    UIA_TabItemControlTypeId, UIA_TogglePatternId, UIA_ValuePatternId, UIA_WindowIsModalPropertyId,
 };
 use windows::core::BSTR;
 
@@ -256,6 +257,63 @@ impl Accessibility for WinAx {
         let (pid, _) = probe::owner_of(unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() });
         let start_time = probe::start_time(pid)?;
         Some(TargetBinding { pid, start_time })
+    }
+
+    fn tabs(&mut self) -> Vec<(String, [f64; 4], bool)> {
+        // Chrome's own controls are about 60 elements; a page is never read.
+        const MOST: usize = 400;
+        const LONGEST: std::time::Duration = std::time::Duration::from_millis(600);
+        let began = std::time::Instant::now();
+        // SAFETY: a plain query; checked before use.
+        let h = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+        let (pid, _) = probe::owner_of(h);
+        let browser = probe::image_path(pid).and_then(|p| winlist::app_name(&p));
+        if !browser.is_some_and(|b| winlist::is_browser(&b)) || probe::unseen(h) {
+            return Vec::new();
+        }
+        // SAFETY: UIA client calls on this thread; each failure ends that branch.
+        unsafe {
+            let (Ok(root), Ok(walker)) = (
+                self.uia.ElementFromHandleBuildCache(h, &self.one),
+                self.uia.ControlViewWalker(),
+            ) else {
+                return Vec::new();
+            };
+            let mut found = Vec::new();
+            let mut queue = std::collections::VecDeque::from([root]);
+            let mut seen = 0;
+            while let Some(e) = queue.pop_front() {
+                seen += 1;
+                if seen > MOST || began.elapsed() > LONGEST {
+                    break;
+                }
+                let kind = e.CachedControlType().unwrap_or_default();
+                if kind == UIA_DocumentControlTypeId {
+                    continue;
+                }
+                if kind == UIA_TabItemControlTypeId {
+                    let r = e.CachedBoundingRectangle().unwrap_or_default();
+                    let shown = e
+                        .GetCurrentPropertyValue(UIA_SelectionItemIsSelectedPropertyId)
+                        .ok()
+                        .and_then(|v| bool::try_from(&v).ok())
+                        .unwrap_or(false);
+                    let rect = [r.left, r.top, r.right - r.left, r.bottom - r.top].map(f64::from);
+                    found.push((e.CachedName().map(|n| n.to_string()).unwrap_or_default(), rect, shown));
+                    continue;
+                }
+                let mut child = walker.GetFirstChildElementBuildCache(&e, &self.one);
+                while let Ok(c) = child {
+                    child = walker.GetNextSiblingElementBuildCache(&c, &self.one);
+                    queue.push_back(c);
+                    if queue.len() > MOST {
+                        break;
+                    }
+                }
+            }
+            found.sort_by(|a, b| a.1[0].total_cmp(&b.1[0]));
+            found
+        }
     }
 
     fn landing(&mut self, at: Option<(f64, f64)>) -> (Option<String>, Vec<AxElement>) {

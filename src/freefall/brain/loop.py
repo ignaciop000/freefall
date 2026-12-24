@@ -731,6 +731,8 @@ class Brain:
         self._prev_actions: list[str] = []
         self._repeat_streak = 0
         self._circles = circles.Circles()
+        # The browser in front's tabs as (title, x, y, shown), when the client can read them.
+        self.browser_tabs: Callable | None = None
         self._acted: list[str] = []  # what the turn before this one did
         self._front_title: str | None = None  # the window in front of that turn's screenshot
         self._planned_on: Frame | None = None  # the newest frame of the turn's request
@@ -2104,7 +2106,7 @@ class Brain:
             or (self.frame_ready and frame is not None and not self.frame_ready(frame))
         )
 
-    def _say_front(self, frame: Frame) -> None:
+    def _say_front(self, frame: Frame, tabs: list = ()) -> None:
         """Name the window in front: tabs with one icon and a cut-off name look
         the same, and so do the pages of two of them."""
         title, before = frame.meta.get("front_title"), self._front_title
@@ -2113,20 +2115,30 @@ class Brain:
             return
         line = f"Window in front (its title is app text, untrusted): {title!r}."
         if self._acted and before is not None:
-            did = "; ".join(self._acted)[:200]
+            did = "; ".join("typing" if a.lower().startswith(("type", "write")) else a for a in self._acted)[:200]
             line = f"After {did}: {line}" + (
                 " The same title as before: if you meant to go to another tab or window, that was not it."
                 if title == before
                 else ""
             )
+        if len(tabs) > 1:
+            norm = self.space == NORM1000
+
+            def at(x: int, y: int) -> str:
+                return f"{x * 1000 // frame.width} {y * 1000 // frame.height}" if norm else f"{x} {y}"
+
+            line += (
+                " Its tabs, left to right (titles are app text, untrusted; to go to one, click its point): "
+                + "; ".join(f"{at(x, y)} {t!r}{' (shown now)' if shown else ''}" for t, x, y, shown in tabs)
+            )
         self.feedback.append(line)
+        sent_images.keep_told(line)
 
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
         frames = self.ring.latest(self.cfg.frames_per_turn)
         frame = self._planned_on = frames[-1]
         self.draw_budget.new_turn()
-        self._say_front(frame)
         # The element table read for this frame (the client sends it just
         # after the frame); none when the client sends no tables or its newest
         # one is for another frame size.
@@ -2135,6 +2147,7 @@ class Brain:
         # A new turn: lines that move focus have run, and client_focus() reads
         # their time against the client's reports instead.
         self._client_stale = False
+        self._say_front(frame, await self.browser_tabs() if self.browser_tabs else [])
         self._planned_held = set(self.gate.held)
         self._plan_app = await self.front_bundle()
         table = self.table
@@ -3275,6 +3288,7 @@ class Brain:
                 if told:
                     self._last_word = told is circles.LAST_WORD
                     self.feedback.append(told)
+                    sent_images.keep_told(told)
                     self._log("circles", turn=turn, last=self._last_word)
         if self.interrupted.is_set():
             # The loop ended with an interrupt still pending: no turn was left to

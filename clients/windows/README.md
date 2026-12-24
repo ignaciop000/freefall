@@ -124,14 +124,15 @@ every line the planner sent and how it went, the questions and your answers, wha
 Freefall said, and the titles of the windows that came to the front. Text it
 typed is kept as its length only. A folder of the same name has the screenshots
 and zooms the planner was sent, as they were sent, so whatever was on the screen
-is in them. It all stays on this computer: the newest 200 records, and the
+is in them, and what it was told about windows and tabs. It all stays on this computer: the newest 200 records, and the
 screenshots of the newest 30.
 
 When Freefall asks you something, type the answer in the bar: each task is told
 the last six requests of the past half hour and how they ended. "Start over"
 forgets them; they are only in memory. They are context, never a yes: sensitive
 steps still ask. The bar moves out of the way when a step lands under it, and
-goes back when the task ends. A task that goes back and forth between the same
+goes back when the task ends. With a browser in front the planner gets the titles
+of all its tabs and where they are, also the ones cut off on the screen. A task that goes back and forth between the same
 screens is told so, then stopped with what it found (`brain/circles.py`).
 
 An orange drop flies to where each step lands. It only draws. Clicks pass through it, screenshots

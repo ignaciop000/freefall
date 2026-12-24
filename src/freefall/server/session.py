@@ -56,6 +56,7 @@ GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 # app-server). HTTP providers already reuse one pooled connection.
 WARM_VENDORS = {"chatgpt", "codex"}
 TASK_HISTORY = 6  # earlier requests and how they ended, for follow-ups ("that game", "under that")
+MAX_TABS = 30
 HISTORY_TTL_S = 30 * 60  # an earlier task is context for half an hour
 MAX_MEMORY_CHARS = 2000
 
@@ -1065,6 +1066,8 @@ class Session:
                 draw_visible="draw.visible" in self.capabilities and not self.local,
             ),
         )
+        if planning and self.only_sensitive and self.mode == "drive":
+            b.browser_tabs = self.browser_tabs
         if planning and not self.local and self.mode == "background" and resolve_platform(self.platform) == "macos":
             b.hints.append(BACKGROUND_HINT)
         if planning and self.draw_notes:
@@ -1628,6 +1631,24 @@ class Session:
         app, found = reply.get("app"), reply.get("elements")
         elements = [clean_element(e) for e in found[:2] if isinstance(e, dict)] if isinstance(found, list) else []
         return app.lower() if isinstance(app, str) else None, [e for e in elements if e]
+
+    async def browser_tabs(self):
+        """The tabs of the browser in front as (title, x, y, shown), frame px,
+        left to right; [] without one. App text: fenced as such in the prompt."""
+        key = "tabs_" + uuid.uuid4().hex
+        reply = await self.request(key, "ax.query", 1.5, query_id=key, tabs=True)
+        found = reply.get("elements") if isinstance(reply, dict) else None
+        out = []
+        for e in found[:MAX_TABS] if isinstance(found, list) else []:
+            if not isinstance(e, dict) or e.get("role") != "tab" or not isinstance(e.get("title"), str):
+                continue
+            box = [e.get(k) for k in "xywh"]
+            title = " ".join(e["title"].split())[:100]
+            if title and all(isinstance(v, int) and not isinstance(v, bool) for v in box):
+                x, y, w, h = box
+                # Left of the middle: a narrow tab in front has its x there.
+                out.append((title, x + w * 2 // 5, y + h // 2, e.get("value") == "selected"))
+        return out
 
     async def refresh_guard(self):
         """Fetch window rects for the client's newest frame size; the guard

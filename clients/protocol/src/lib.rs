@@ -450,6 +450,9 @@ pub struct AxQuery {
     /// Only what has the keyboard focus.
     #[serde(default)]
     pub focus: bool,
+    /// Only the tabs of the browser in front.
+    #[serde(default)]
+    pub tabs: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

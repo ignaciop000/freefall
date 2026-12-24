@@ -14,6 +14,14 @@ from ..types import Frame
 
 ENV = "FREEFALL_KEEP_IMAGES"
 _requests = itertools.count(1)
+_told: list[str] = []
+
+
+def keep_told(text: str) -> None:
+    """Something the next request says besides its pictures, for `NNN_told.txt`.
+    Only text the caller knows has nothing the task typed in it."""
+    if os.environ.get(ENV):
+        _told.append(text)
 
 
 def keep(images: Sequence[Frame]) -> None:
@@ -30,5 +38,8 @@ def keep(images: Sequence[Frame]) -> None:
             zooms += bool(image.label)
             name = f"zoom-{zooms}" if image.label else f"screen-{image.seq}"
             Path(folder, f"{n:03}_{name}.jpg").write_bytes(image.jpeg)
+        if _told:
+            Path(folder, f"{n:03}_told.txt").write_text("\n".join(_told) + "\n", encoding="utf-8")
     except OSError:
         pass  # a full disk or a folder that is gone: the task goes on without its record
+    _told.clear()

@@ -68,6 +68,37 @@ def test_the_planner_is_told_which_window_a_click_led_to(monkeypatch):
     assert said(None, ["click 1 1"]) == ""
 
 
+def test_the_planner_gets_the_tabs_and_where_to_click(monkeypatch):
+    as_brain_host(monkeypatch, "macos")
+    s = session([])
+    found = [
+        dict(role="tab", title="Scanopy", x=847, y=0, w=112, h=50),
+        dict(role="tab", title="Server Configuration | Scanopy Docs", x=960, y=0, w=112, h=50, value="selected"),
+        dict(role="button", title="Close", x=1, y=1, w=1, h=1),
+        dict(role="tab", title="broken", x="1", y=0, w=1, h=1),
+    ]
+
+    async def request(key, kind, timeout, **data):
+        assert kind == "ax.query" and data["tabs"] is True
+        return {"elements": found}
+
+    s.request = request
+    tabs = asyncio.run(s.browser_tabs())
+    assert [(t, x, y, on) for t, x, y, on in tabs] == [
+        ("Scanopy", 891, 25, False),
+        ("Server Configuration | Scanopy Docs", 1004, 25, True),
+    ]
+    assert s.brain(planning=True).browser_tabs is not None
+    s.only_sensitive = False
+    assert s.brain(planning=True).browser_tabs is None
+    brain, _ = guide_brain([])
+    brain._acted = ['type "hunter2"']
+    brain._front_title = "x"
+    brain._say_front(Frame(b"", 1920, 1080, 0.1, meta={"front_title": "Docs"}), tabs)
+    told = brain.feedback[-1]
+    assert "891 25 'Scanopy'" in told and "(shown now)" in told and "hunter2" not in told
+
+
 @pytest.mark.parametrize(
     "screens,steps",
     [

@@ -211,6 +211,11 @@ pub fn app_name(image_path: &str) -> Option<String> {
     Some(file.strip_suffix(".exe").unwrap_or(&file).to_string())
 }
 
+/// Browsers whose window has a tab strip, by [`app_name`].
+pub fn is_browser(app: &str) -> bool {
+    ["chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "chromium"].contains(&app)
+}
+
 /// `--private NAME`: the executable's file stem, case-insensitive
 /// (`notepad`, `Notepad.exe` and a full path all match notepad.exe).
 pub fn exe_matches(image_path: &str, name: &str) -> bool {
