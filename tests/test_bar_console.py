@@ -155,7 +155,7 @@ def test_a_file_with_passwords_asks():
         assert why_ask(line, "chrome") == SECRETS
 
 
-def run(monkeypatch, *lines, answer=True, app="chrome", title="Terminal input"):
+def run(monkeypatch, *lines, answer=True, app="chrome", title="Terminal input", sent=None):
     """The questions a series of lines asks, in one task."""
     as_brain_host(monkeypatch, "windows")
     asked = []
@@ -185,6 +185,8 @@ def run(monkeypatch, *lines, answer=True, app="chrome", title="Terminal input"):
             cmd = parse_line(line)
             v = await gate.finalize(cmd, await gate.assess(cmd, None, "Task: revisá el proxmox"))
             out.append(v.action)
+            if sent is not None:
+                sent.append(cmd.raw)
         return out
 
     return asyncio.run(go()), asked
@@ -213,6 +215,7 @@ def test_the_recorded_task_asks_only_for_its_change(monkeypatch):
 
 def test_tabs_and_line_breaks_inside_quotes_do_not_ask(monkeypatch):
     # Real case, 2026-12-24: six questions, four for commands that only read.
+    sent = []
     asked = run(
         monkeypatch,
         "click 316 222",
@@ -222,7 +225,11 @@ def test_tabs_and_line_breaks_inside_quotes_do_not_ask(monkeypatch):
         "press return",
         'type "systemctl restart a"',
         "press return",
+        sent=sent,
     )[1]
+    # What the client gets is what was checked: a backslash and a t, no Tab key.
+    assert parse_line(sent[1]).args["text"] == r"docker ps --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}'"
+    assert sent[3].count(r"\n") == 2
     assert len(asked) == 1 and "restart" in asked[0]
     line = ConsoleLine()
     assert line.as_typed("echo 'a\tb'\tc") == "echo 'a\\tb'\tc"

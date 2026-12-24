@@ -24,6 +24,7 @@ from ..commands import (
     MUTATING,
     Command,
     describe_command,
+    quote,
     element_describe,
     element_dialog,
     element_name,
@@ -270,7 +271,8 @@ class WireGate(SafetyGate):
             # What a command does decides, once for the text and its Return.
             self.in_console, self.console_app = True, app
             if text:
-                a["text"] = self.console.as_typed(a["text"])
+                if cmd.verb == "type" and (typed := self.console.as_typed(a["text"])) != a["text"]:
+                    a["text"], cmd.raw = typed, f"type {quote(typed)}"  # the client types `raw`
                 why = self.console.ask_type(a["text"], app)
             elif returns:
                 why = self.console.ask_return(app)
