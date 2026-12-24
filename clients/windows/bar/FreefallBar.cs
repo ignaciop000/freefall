@@ -27,7 +27,7 @@ using Path = System.IO.Path;
 
 [assembly: System.Reflection.AssemblyTitle("Freefall")]
 [assembly: System.Reflection.AssemblyProduct("Freefall")]
-[assembly: System.Reflection.AssemblyVersion("0.3.0.0")]
+[assembly: System.Reflection.AssemblyVersion("0.3.1.0")]
 
 static class Win32
 {

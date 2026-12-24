@@ -6,9 +6,11 @@ import pytest
 from PIL import Image, ImageDraw
 
 from freefall.brain.loop import Brain
+from freefall.providers.base import ProviderError
 from freefall.types import DisplayGeometry, Frame
 
 from test_guide import guide_brain
+from test_server import frame
 from brain_host import as_brain_host
 
 
@@ -150,3 +152,68 @@ def test_one_new_line_of_text_in_a_large_box_is_a_new_picture():
     more = page.copy()
     ImageDraw.Draw(more).text((40, 60), "Identificaron al acusado de enviar los paquetes", fill=0, font_size=20)
     assert _looks([page, page, more]) == [False, True, False]
+
+
+@pytest.mark.parametrize("change_on_call", [None, 1, 2], ids=["same-frame", "during-inspect", "during-error"])
+def test_unreadable_reply_retries_with_zooms_only_on_the_same_frame(change_on_call):
+    brain, _ = guide_brain([])
+    brain.cfg.frames_per_turn = 2
+    first = brain.ring.newest()
+    brain.ring.push(Frame(first.jpeg, first.width, first.height, first.t + 1))
+    requests = []
+
+    async def stream(messages, *, images, **kwargs):
+        requests.append((list(images), messages[-1].content))
+        if len(requests) == change_on_call:
+            # A fresh frame can have the same timestamp as the one it replaces.
+            old = brain.ring.newest()
+            brain.ring.push(Frame(frame(color="black")[13:], old.width, old.height, old.t))
+        if len(requests) == 1:
+            yield "inspect 96 64 80 70\ninspect 4 5 10 8\n"
+        elif len(requests) == 2:
+            raise ProviderError("ollama error: tool call parsing failed")
+        else:
+            yield 'say "OK"\n'
+
+    brain.provider.stream = stream
+    result = asyncio.run(brain.run("Explain the fields"))
+    assert result.status == "done" and result.turns == 2
+    assert len(requests) == 3
+    original, _ = requests[1]
+    retried, context = requests[2]
+    assert len(original) == 4
+    assert "could not be read by the model server" in context
+    if change_on_call is not None:
+        assert retried == brain.ring.latest(2)
+        assert "shows inspect" not in context
+    else:
+        assert retried == original
+        assert context.count("Image 3 shows inspect (96, 64, 128, 96)") == 1
+        assert context.count("Image 4 shows inspect (4, 5, 14, 13)") == 1
+
+
+def test_a_retried_turn_sends_the_first_screen_of_the_task_once():
+    # The bar adds that screen inside the turn: the retry must not get it twice.
+    brain, _ = guide_brain([])
+    first = brain.ring.newest()
+    first.meta["front_title"] = "Warnings"
+    requests = []
+
+    async def stream(messages, *, images, **kwargs):
+        requests.append(list(images))
+        if len(requests) == 1:
+            other = Frame(first.jpeg, first.width, first.height, first.t + 1)
+            other.meta["front_title"] = "Console"
+            brain.ring.push(other)
+            yield "inspect 4 5 10 8\n"
+        elif len(requests) == 2:
+            yield "inspect 40 40 20 20\n"
+        elif len(requests) == 3:
+            raise ProviderError("ollama error: tool call parsing failed")
+        else:
+            yield 'say "OK"\n'
+
+    brain.provider.stream = stream
+    asyncio.run(brain.run("Explain the warnings"))
+    labels = [[f.label for f in images] for images in requests[2:4]]
+    assert labels[0] == labels[1] and len(labels[0]) == 3, labels
