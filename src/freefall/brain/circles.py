@@ -51,6 +51,19 @@ def alike(a: bytes, b: bytes) -> bool:
     return sum(abs(x - y) >= CELL_DIFF for x, y in zip(a, b)) <= SAME_CELLS
 
 
+def same_around(before: Frame, now: Frame, x: float, y: float) -> bool:
+    """Whether the same window is in front and looks the same where a click
+    went. A click into a text or a console changes nothing there; a tab, a
+    button or an entry in a list shows that it was chosen."""
+    if (before.width, before.height) != (now.width, now.height):
+        return False
+    if before.meta.get("front_title") != now.meta.get("front_title"):
+        return False
+    box = (max(0, x - 200), max(0, y - 60), min(now.width, x + 200), min(now.height, y + 60))
+    a, b = (Image.open(BytesIO(f.jpeg)).convert("L").crop(box).tobytes() for f in (before, now))
+    return sum(abs(p - q) >= CELL_DIFF for p, q in zip(a, b)) <= 1000  # the pointer and the cursor
+
+
 def _same_step(a: str, b: str) -> bool:
     numbers = re.compile(r"-?\d+")
     if numbers.sub("#", a) != numbers.sub("#", b):

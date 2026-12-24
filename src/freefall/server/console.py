@@ -485,7 +485,7 @@ def own_changes(now: float | None = None, this_task: bool = False) -> list[tuple
         for line in ran:
             at, _, command = line.partition(" ")
             if (
-                re.match(r"(asked|refused|checked first|repeated|told|in place): |\[\d+ chars\]$", command)
+                re.match(r"(asked|refused|checked first|repeated|told|in place|sent|replied): |\[\d+ chars\]$", command)
                 or why_ask(command, "chrome") != CHANGES
                 or not changes(command)
             ):

@@ -101,17 +101,75 @@ fn console(line: &str) -> String {
     }
 }
 
-/// The section of one task; None when the record is not one.
-pub fn section(name: &str, record: &str, ran: &str) -> Option<String> {
+/// What one request to the model said, or what it answered: the files the
+/// brain left in the task's folder (`NNN_sent.txt`, `NNN_told.txt`, the
+/// pictures, `NNN_reply.txt`).
+fn turn(folder: &Path, name: &str, number: &str, reply: bool) -> Option<String> {
+    if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let read = |what: &str| std::fs::read_to_string(folder.join(format!("{number}_{what}.txt"))).unwrap_or_default();
+    // Four spaces: nothing in it is markup, however it is written.
+    let block = |text: &str| text.lines().map(|l| format!("    {l}\n")).collect::<String>();
+    if reply {
+        let text = read("reply");
+        return (!text.trim().is_empty())
+            .then(|| format!("\n**Turno {number}: el modelo respondió**\n\n{}\n", block(&text)));
+    }
+    let mut pictures: Vec<String> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|f| f.starts_with(&format!("{number}_")) && f.ends_with(".jpg"))
+        .collect();
+    pictures.sort();
+    let pictures: Vec<String> = pictures
+        .iter()
+        .map(|f| {
+            let what = match f[number.len() + 1..].split(['-', '.']).next() {
+                Some("screen") => "la pantalla en ese momento",
+                Some("zoom") => "un detalle ampliado",
+                Some("start") => "la pantalla al empezar",
+                Some("before") => "la pantalla anterior",
+                _ => "captura",
+            };
+            format!("[{what}]({name}/{f})")
+        })
+        .collect();
+    let mut out = format!("\n### Turno {number}\n\n**Se le envió:** {}", pictures.join(", "));
+    if folder.join(format!("{number}_sent.txt")).is_file() {
+        out += &format!(" y [el texto completo]({name}/{number}_sent.txt)");
+    }
+    out += "\n\n";
+    let sent = read("sent");
+    // What is the same every turn (which window, what each picture is) is only in the whole text.
+    let new: String = sent
+        .lines()
+        .filter_map(|l| l.strip_prefix("Feedback: "))
+        .flat_map(|l| l.split(" | "))
+        .filter(|l| !l.contains("Window in front") && !l.starts_with("Image ") && !l.starts_with("Use image "))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    if !new.is_empty() {
+        out += &format!("Avisos de Freefall:\n\n{}\n", block(&new));
+    }
+    Some(out)
+}
+
+/// The section of one task, whose files are in `folder`; None when the record is not one.
+pub fn section(name: &str, record: &str, folder: &Path) -> Option<String> {
+    let ran = std::fs::read_to_string(folder.join("console.txt")).unwrap_or_default();
     let events: Vec<Value> = record.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     let task = events.iter().find(|e| e["ev"] == "task")?;
     let at = task["at"].as_str()?;
     let began = seconds(at.split_once(' ')?.1)?;
-    let mut rows: Vec<(i64, String)> = Vec::new();
+    // In a second, the request and the reply come before what was done with it.
+    let mut rows: Vec<(i64, u8, String)> = Vec::new();
     let mut asked_at = 0.0;
     for e in &events {
         if let Some(row) = event(e, &mut asked_at) {
-            rows.push((began + e["t"].as_f64().unwrap_or_default() as i64, row));
+            rows.push((began + e["t"].as_f64().unwrap_or_default() as i64, 2, row));
         }
     }
     let mut left = Vec::new();
@@ -123,12 +181,17 @@ pub fn section(name: &str, record: &str, ran: &str) -> Option<String> {
         if when < began - 60 {
             when += 86400; // past midnight
         }
-        match line.strip_prefix("in place: ") {
-            Some(what) => left.push(format!("- {}\n", code(what))),
-            None => rows.push((when, console(line))),
+        if let Some(what) = line.strip_prefix("in place: ") {
+            left.push(format!("- {}\n", code(what)));
+        } else if let Some(number) = line.strip_prefix("sent: ") {
+            rows.extend(turn(folder, name, number, false).map(|r| (when, 0, r)));
+        } else if let Some(number) = line.strip_prefix("replied: ") {
+            rows.extend(turn(folder, name, number, true).map(|r| (when, 1, r)));
+        } else {
+            rows.push((when, 2, console(line)));
         }
     }
-    rows.sort_by_key(|(when, _)| *when);
+    rows.sort_by_key(|(when, rank, _)| (*when, *rank));
     let end = events.iter().rev().find(|e| e["ev"] == "end");
     let result = match end {
         Some(e) if e["ok"] == true => "terminó".to_string(),
@@ -144,8 +207,15 @@ pub fn section(name: &str, record: &str, ran: &str) -> Option<String> {
         "\n## {at} · {}\n<!-- {name} -->\n\n- **Resultado:** {result}\n- **Duración:** {lasted:.0} s · **Preguntas:** {asks}\n- **Capturas:** [{name}]({name}/)\n\n",
         plain(task["text"].as_str().unwrap_or_default(), 200)
     );
-    for (when, row) in rows {
-        out += &format!("- {} {row}\n", clock(when));
+    if folder.join("prompt.txt").is_file() {
+        out += &format!("Con cada turno van también [las instrucciones fijas]({name}/prompt.txt).\n\n");
+    }
+    for (when, rank, row) in rows {
+        if rank < 2 {
+            out += &row;
+        } else {
+            out += &format!("- {} {row}\n", clock(when));
+        }
     }
     if !left.is_empty() {
         out += "\n**Cambios de Freefall que siguen puestos:**\n\n";
@@ -186,8 +256,7 @@ pub fn update(dir: &Path, running: Option<&str>) -> std::io::Result<()> {
     let mut text = String::new();
     for name in names {
         let record = std::fs::read_to_string(dir.join(format!("{name}.jsonl"))).unwrap_or_default();
-        let ran = std::fs::read_to_string(dir.join(&name).join("console.txt")).unwrap_or_default();
-        text += &section(&name, &record, &ran).unwrap_or_default();
+        text += &section(&name, &record, &dir.join(&name)).unwrap_or_default();
     }
     if text.is_empty() {
         return Ok(());
@@ -221,7 +290,35 @@ mod tests {
     #[test]
     fn a_task_reads_in_order_with_its_commands() {
         let ran = "14:15:32 asked: rm `x`\n14:17:11 rm `x`\n14:17:12 told: again\n14:17:20 in place: /etc/x: A\n";
-        let text = section("2026-12-24_14-15-12", RECORD, ran).unwrap();
+        let d = std::env::temp_dir().join(format!("freefall-diary-turn-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let ran = format!("14:15:13 sent: 001\n14:15:13 replied: 001\n14:15:13 sent: ../x\n{ran}");
+        for (file, text) in [
+            ("console.txt", ran.as_str()),
+            ("prompt.txt", "x"),
+            ("001_screen-1.jpg", "x"),
+            (
+                "001_sent.txt",
+                "Task: a\nNotes: vi\nFeedback: Window in front: x | was not run | Image 2 is y\n",
+            ),
+            ("001_reply.txt", "note \"<b>: falta X\"\nclick 5 5\n"),
+        ] {
+            std::fs::write(d.join(file), text).unwrap();
+        }
+        let text = section("T", RECORD, &d).unwrap();
+        let order: Vec<usize> = [
+            "### Turno 001",
+            "[la pantalla en ese momento](T/001_screen-1.jpg) y [el texto completo](T/001_sent.txt)",
+            "Freefall:\n\n    was not run\n\n",
+            "el modelo respondió",
+            "\n    note \"<b>: falta X\"\n    click 5 5\n",
+            "- 14:15:13 Hizo",
+        ]
+        .iter()
+        .map(|part| text.find(part).unwrap_or_else(|| panic!("{part}: {text}")))
+        .collect();
+        assert!(order.is_sorted() && text.contains("(T/prompt.txt)") && !text.contains(".."));
+        assert!(!text.contains("Image 2"));
         let rows: Vec<&str> = text.lines().filter(|l| l.starts_with("- 14:")).collect();
         assert_eq!(
             rows,
@@ -237,7 +334,8 @@ mod tests {
         );
         assert!(text.contains("· corregí esto\n") && text.contains("**Resultado:** terminó"));
         assert!(text.contains("**Preguntas:** 1") && text.ends_with("siguen puestos:**\n\n- `/etc/x: A`\n"));
-        assert_eq!(section("x", "nothing", ""), None);
+        assert_eq!(section("x", "nothing", &d), None);
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

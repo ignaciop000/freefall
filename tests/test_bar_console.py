@@ -10,6 +10,7 @@ import pytest
 from PIL import Image
 
 from freefall.brain import sent_images
+from freefall.brain import circles
 from freefall.commands import parse_line
 from freefall.config import Config
 from freefall.decide.local import LocalDecider
@@ -548,12 +549,30 @@ def test_it_does_not_type_on_a_screen_it_has_not_seen(monkeypatch):
         gate.s = SimpleNamespace(ring=SimpleNamespace(wait_for=wait_for, newest=lambda: after))
         gate.planned, gate.clicked_t = before, time.monotonic()
         gate.clicked_on = before if clicks else None
+        gate.clicked_at = None
         return await gate.moved_on()
 
     black, white = screen(0), screen(255)
     assert asyncio.run(go(black, white)) is True
     assert asyncio.run(go(black, screen(0))) is False
     assert asyncio.run(go(black, white, clicks=False)) is False
+
+
+def test_a_change_elsewhere_does_not_hold_what_is_typed():
+    # Real case, 2026-12-24 15:17: the previews over the taskbar, after a click into the console.
+    def screen(*boxes, title="Proxmox"):
+        img = Image.new("L", (1920, 1080), 0)
+        for box in boxes:
+            img.paste(200, box)
+        out = io.BytesIO()
+        img.save(out, "JPEG")
+        return Frame(out.getvalue(), 1920, 1080, 0.0, meta={"front_title": title})
+
+    before, previews, chosen = screen(), screen((600, 830, 1300, 1010)), screen((20, 385, 360, 400))
+    assert circles.same_around(before, previews, 900, 730)
+    assert circles.same_around(before, screen((895, 725, 907, 744)), 900, 730), "the pointer"
+    assert not circles.same_around(before, chosen, 128, 392), "another machine in the list"
+    assert not circles.same_around(before, screen(title="Scanopy"), 900, 730)
 
 
 def test_a_command_it_asked_for_is_in_the_record(tmp_path, monkeypatch):

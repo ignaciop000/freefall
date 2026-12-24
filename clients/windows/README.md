@@ -135,7 +135,7 @@ in `console.txt`, without the passwords it recognises. A folder of the same name
 and zooms the planner was sent, as they were sent, so whatever was on the screen
 is in them, and what it was told about windows and tabs. It all stays on this computer: the newest 200 records, and the
 screenshots of the newest 30. `bitacora.md` in the same folder is all of it as one text to
-read, in Spanish: a section per task with its steps, commands, questions, answers and how it ended, added when
+read, in Spanish: a section per task with its steps, commands, questions, answers and how it ended, and for each turn what the model was sent and what it replied, added when
 the task ends ("Task log" in the menu of the icon by the clock). It is only added to; at 1 MB a new one begins.
 
 When Freefall asks you something, type the answer in the bar: each task is told

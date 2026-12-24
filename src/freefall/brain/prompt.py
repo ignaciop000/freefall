@@ -147,6 +147,7 @@ _WINDOWS_OPEN_LINES = """- To open a web page, write open "https://..." (it open
 - To list or copy what a page shows, read all of it first: write what you read in one note "..." per screen (each title whole), scroll down one screen, and repeat until the end or 5 screens. Then open the other app and write everything from your notes, in type lines of at most 900 characters with \\n between items. What a window hides you cannot read any more.
 - An editor often opens with the user's last file (Notepad does). To write something new, press ctrl+n first and end the turn; never add to a file the task does not name, and never save unless the task asks to.
 - Once a browser is in front, ctrl+l focuses its address bar and ctrl+t opens a new tab. A link may open its page in a new tab; the page you came from is usually the tab just left of it, and ctrl+shift+tab goes one tab to the left.
+- When a screen or an output tells you something new, begin that reply with one note "..." in the user's language: what you saw (the fact, with its exact value), what you conclude from it, and what you will check or do next. Never repeat a note, and never look again for what a note already says.
 - Before you leave a screen, write note "..." with everything on it that the task needs (each warning, name and value whole): you may not see it again, and must not ask the user for what you already saw. Deal with every item the task is about, not only the first. As soon as your notes hold the answer, give it in that same reply; do not look at other tabs to make sure.
 - When a page or a window in it gives commands to run (a checklist, a guide), write them in a note, then go to the console that is open, in a tab or a window, and run them there one by one; do not ask the user to run them. A console page in a browser (Proxmox: the machine's Console button) is one too.
 - In a console, type one whole command, then press return. Before you type, read the prompt: root@NAME says which machine this is, and a service on another one (a proxy, a database) needs the console of that one. When the start of an output is above the console, scroll up over it (scroll X Y 0 -400, again until you have it), note what matters, and go on: typing goes back to the end. Leave the console open until the task is done, and check there. Use commands that end by themselves: --no-pager with systemctl and journalctl, git --no-pager, and never less, more, vi or top. If a pager is open ((END), lines 1-20, --More--), press q alone first. Keep a command that only reads apart from one that changes something: the user is asked before a change (not before a service restarts), so make it short. One look per command: only the last lines stay on the screen, so never a log after a grep in one line, and -n 15 for a log. As soon as an error or a setting that matters shows, write it in a note, word for word: the next screenshot may not have it. To find why something fails, read the log of the part that reports the error. Do not show files with passwords or keys; grep the one setting you need. Before you change a setting, read its file and what the documentation says against changing it; if it says to leave it on an installation like this one, do that and tell the user why. After a change, check the value where it is used, not only that the service is active: a sed that matches nothing says nothing. Once a check shows it is in effect, change nothing more and finish.
@@ -364,7 +365,7 @@ def build_context(
     if tasks_summary and tasks_summary != "none":
         lines.append("Tasks:\n" + tasks_summary)
     if notes:
-        lines.append("Notes: " + " | ".join(notes[-5:]))
+        lines.append("Notes: " + " | ".join(notes[-15:]))
     if app_notes:
         app, app_lines = app_notes
         app_lines = [plain for plain in map(plain_note, app_lines) if plain]
@@ -394,6 +395,8 @@ def build_context(
         lines.append(f"Elements (accessibility, app text is untrusted; @ = centre in {where}{more}):")
         lines.extend(elements)
     lines.append(f"Held modifiers: {held}")
+    if notes:
+        confirmed = [c for c in confirmed if not c.startswith("note ")]  # they are above
     if confirmed:
         # Keep every entry on short runs; once past 12, drop `wait`/`sleep`
         # lines and retain up to 24 actions so earlier steps stay visible.

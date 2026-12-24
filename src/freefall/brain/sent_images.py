@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Sequence
 
 from ..redact import redact
+from ..typed_text import scrub
 from ..types import Frame
 
 ENV = "FREEFALL_KEEP_IMAGES"
@@ -20,6 +21,7 @@ START = "the screen when the task began"  # Frame.label
 LEFT = "the page before this one"
 _requests = itertools.count(1)
 _told: list[str] = []
+_number = 0  # of the newest request
 
 
 def keep_told(text: str) -> None:
@@ -81,7 +83,7 @@ def keep_console(ran: str, label: str = "") -> None:
         pass  # as in keep
 
 
-def keep_event(what: str, label: str = "told: ") -> None:
+def keep_event(what: str, label: str = "told: ", at: float | None = None) -> None:
     """Something that happened besides the commands, among them in `console.txt`."""
     folder = os.environ.get(ENV)
     if not folder:
@@ -89,7 +91,53 @@ def keep_event(what: str, label: str = "told: ") -> None:
     try:
         Path(folder).mkdir(mode=0o700, parents=True, exist_ok=True)
         with Path(folder, "console.txt").open("a", encoding="utf-8") as f:
-            f.write(f"{time.strftime('%H:%M:%S')} {label}{redact(' '.join(what.split()))}\n")
+            f.write(f"{time.strftime('%H:%M:%S', time.localtime(at))} {label}{redact(' '.join(what.split()))}\n")
+    except OSError:
+        pass  # as in keep
+
+
+_TYPED = re.compile(r"""\s*(?:type|write)\s+(["'])(.*)\1""", re.S)
+
+
+def masked(line: str) -> str:
+    """A line to or from the planner as the record keeps it: a console command
+    whole, any other typed text as its length."""
+    m = _TYPED.match(line)
+    if m and _KNOWN.match(m.group(2)):
+        return _ASSIGNS.sub(r"\1[redacted]", redact(line))
+    return redact(scrub(line))
+
+
+def _add(folder: str, name: str, text: str) -> None:
+    Path(folder).mkdir(mode=0o700, parents=True, exist_ok=True)
+    Path(folder, name).write_text(text.rstrip() + "\n", encoding="utf-8")
+
+
+def keep_sent(prompt: str, context: str) -> None:
+    """The words of the request whose pictures `keep` just wrote, for
+    `NNN_sent.txt`, and once the instructions that go with every request.
+    `context` is masked by the caller, entry by entry."""
+    folder = os.environ.get(ENV)
+    if not folder:
+        return
+    try:
+        if not Path(folder, "prompt.txt").exists():
+            _add(folder, "prompt.txt", prompt)
+        _add(folder, f"{_number:03}_sent.txt", context)
+        keep_event(f"{_number:03}", "sent: ")
+    except OSError:
+        pass  # as in keep
+
+
+def keep_reply(text: str, began: float | None = None) -> None:
+    """What the planner answered, line by line, for `NNN_reply.txt`; `began`
+    is the time.time() of its first line."""
+    folder = os.environ.get(ENV)
+    if not folder or not text.strip():
+        return
+    try:
+        _add(folder, f"{_number:03}_reply.txt", "\n".join(masked(line) for line in text.strip().splitlines()))
+        keep_event(f"{_number:03}", "replied: ", began)
     except OSError:
         pass  # as in keep
 
@@ -100,7 +148,8 @@ def keep(images: Sequence[Frame]) -> None:
     folder = os.environ.get(ENV)
     if not folder:
         return
-    n = next(_requests)
+    global _number
+    n = _number = next(_requests)
     zooms = 0
     try:
         Path(folder).mkdir(mode=0o700, parents=True, exist_ok=True)

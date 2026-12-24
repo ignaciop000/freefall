@@ -271,6 +271,7 @@ class WireGate(SafetyGate):
         self.looks: dict[str, int] = {}  # how often each command ran since the last change
         self.planned = None  # the frame the line was planned on
         self.clicked_on = None  # ... and the last click
+        self.clicked_at: tuple[int, int] | None = None
         self.ran = ""  # what this task ran in consoles
         self.unanswered = False  # nobody answered the last question
         self.approved: tuple | None = None  # a yes for a line that did not run yet
@@ -415,6 +416,8 @@ class WireGate(SafetyGate):
         if not await self.s.ring.wait_for(lambda f: f.t > self.clicked_t, 1.5):
             return False
         now = self.s.ring.newest()
+        if self.clicked_at and circles.same_around(self.planned, now, *self.clicked_at):
+            return False  # it clicked into the console; something else on the screen moved
         return not circles.alike(circles.thumb(self.planned), circles.thumb(now))
 
     def reported_held(self) -> set[str]:
@@ -527,6 +530,7 @@ class WireGate(SafetyGate):
         if cmd.verb in CLICKS or cmd.verb == "open":
             if self.planned is not None:
                 self.clicked_on, self.clicked_t = self.planned, self.s.clock.now()
+                self.clicked_at = (cmd.args["x"], cmd.args["y"]) if {"x", "y"} <= cmd.args.keys() else None
             self.console.elsewhere(pastes=cmd.args.get("button", "left") != "left")
         if not self.in_console:
             return

@@ -2422,6 +2422,13 @@ class Brain:
         logged = build_context(
             **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
         )
+        kept = {
+            **parts,
+            "confirmed": [sent_images.masked(c) for c in self.confirmed],
+            "feedback": [sent_images.masked(f) for f in self.feedback],
+            "notes": [sent_images.masked(n) for n in parts["notes"]],
+            "elements": [sent_images.masked(e) for e in parts["elements"] or []],
+        }
         self.feedback = []
         images = list(frames) + self.extra_images
         self.extra_images = []
@@ -2439,6 +2446,7 @@ class Brain:
             draw_visible=self.cfg.draw_visible,
         )
         messages = [Message("system", prompt), Message("user", context)]
+        sent_images.keep_sent(prompt, build_context(**kept))
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
             f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {self.provider.name}"
@@ -2486,6 +2494,7 @@ class Brain:
         line_start: float | None = None
         stopped = False
         text_parts: list[str] = []
+        answered = None  # time.time() of the reply's first piece
 
         done_queued = False
         cut = ""
@@ -2560,6 +2569,7 @@ class Brain:
                 if not chunk:
                     continue
                 text_parts.append(chunk)
+                answered = answered or time.time()
                 if line_start is None and chunk.strip():
                     line_start = now
                 if "\n" in chunk:
@@ -2610,6 +2620,7 @@ class Brain:
             stopped = True  # close the model stream below
             raise
         finally:
+            sent_images.keep_reply("".join(text_parts), answered)
             if replan_task:
                 replan_task.cancel()
             aclose = getattr(stream, "aclose", None)
