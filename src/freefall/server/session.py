@@ -45,6 +45,7 @@ from ..typed_text import remember as remember_typed
 from ..typed_text import scrub as scrub_typed
 from ..elements import ElementStore, clean_element
 from ..types import Frame
+from .console import recent_changes
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
 from . import routines
 
@@ -1091,6 +1092,9 @@ class Session:
                 hint = ANSWERS_HINT + "\n" + hint
             b.hints.append(hint)
             b.private_hints.append(hint)  # like the memory: in the prompt, never in the run log
+        if planning and self.only_sensitive and self.mode == "drive" and (hint := recent_changes()):
+            b.hints.append(hint)
+            b.private_hints.append(hint)
         if guide and self.guide_history:
             b.hints.append(
                 "Earlier in this conversation (oldest first):\n"

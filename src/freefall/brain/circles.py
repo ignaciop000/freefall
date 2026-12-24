@@ -22,9 +22,9 @@ KEEP = 60
 
 # Turns in circles, of the last so many: a popup or a slightly other step now
 # and then does not start the count again (measured on a real case, 2026-12-23:
-# told at its 17th request and ended at the 20th, where it went on to the 31st).
-WARN_AT, WARN_OF = 4, 8  # before the model is told
-END_AT, END_OF = 7, 10  # before its last word
+# where it went on to the 31st request; on 2026-12-24 one dialog, opened four times).
+WARN_AT, WARN_OF = 3, 6  # before the model is told
+END_AT, END_OF = 5, 8  # before its last word
 
 WARNING = (
     "You are going round in circles: in most of the last turns you saw screens you had already seen and repeated "
@@ -36,6 +36,14 @@ LAST_WORD = (
     "You are still going round in circles, so the task ends with this reply. Do not click or type. Write one "
     'say "..." in the user\'s language: what you found, what stopped you, and what the user can do or tell you.'
 )
+
+
+def thumb(frame: Frame) -> bytes:
+    return Image.open(BytesIO(frame.jpeg)).convert("L").resize((SIDE, SIDE), Image.Resampling.BOX).tobytes()
+
+
+def alike(a: bytes, b: bytes) -> bool:
+    return sum(abs(x - y) >= CELL_DIFF for x, y in zip(a, b)) <= SAME_CELLS
 
 
 def _same_step(a: str, b: str) -> bool:
@@ -63,8 +71,8 @@ class Circles:
         steps = [s for s in steps if not s.startswith(("wait", "sleep"))]
         if frame is None or not steps:
             return None  # only looked or waited
-        grey = Image.open(BytesIO(frame.jpeg)).convert("L").resize((SIDE, SIDE), Image.Resampling.BOX).tobytes()
-        seen = any(sum(abs(a - b) >= CELL_DIFF for a, b in zip(grey, old)) <= SAME_CELLS for old in self._screens)
+        grey = thumb(frame)
+        seen = any(alike(grey, old) for old in self._screens)
         on_tabs = [f"click {x} {y}" for x, y in tabs]
         taken = all(any(_same_step(s, old) for old in [*self._steps, *on_tabs]) for s in steps)
         again = steps == self._last  # a + button, a slow page: the repeated-step guard's

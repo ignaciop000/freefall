@@ -748,6 +748,14 @@ class Brain:
         self._tabs: list = []
         self._clicked: tuple | None = None  # this turn's last click: (title, x, y, name)
         self._links: list[tuple] = []  # clicks that opened a new tab: (title, x, y, name, its title)
+        # A window a page opens inside itself keeps the browser's title: these
+        # go by the picture. (screen it was clicked on, x, y, name, what it opened)
+        self._inside: list[tuple] = []
+        self._inner: list[bytes] = []  # those windows, for the whole task
+        self._views: list[bytes] = []
+        self._seen_thumb = b""
+        self._left_inner = False
+        self._came_by: tuple | None = None  # the click that was all of the last turn
         self._reopens = 0
         self._reopened = False  # the rest of the turn was written for a page that is not in front
         self._reviewed = False
@@ -2162,6 +2170,7 @@ class Brain:
             )
         if self._clicked and before and title != before and len(tabs) > len(self._tabs) > 0:
             self._links.append((*self._clicked, title))
+        self._came_by = self._clicked if len(self._acted) == 1 else None
         self._clicked, self._tabs = None, list(tabs)
         opened = dict.fromkeys(
             f"{name!r} opened {there!r}" for t, _, _, name, there in self._links if t == title and name
@@ -2195,6 +2204,18 @@ class Brain:
                     f"{name!r} already opened {there!r}, and it is still open in its tab at {tab[1]} {tab[2]}. "
                     "You have read it: go on with what it said, or with the next item of the task."
                 )
+        if len(self._turn_actions) > 1:
+            return ""  # not on the screen of this turn any more
+        for i, (screen, x0, y0, link, there) in enumerate(self._inside):
+            if link != name or max(abs(x - x0), abs(y - y0)) > circles.SAME_POINT:
+                continue
+            if circles.alike(screen, self._seen_thumb):
+                del self._inside[i]  # once: the next click on it goes through
+                self._left, self._left_inner = there, True
+                return (
+                    f"{name!r} already opened a window in this page, and you closed it. Its picture comes with this "
+                    "request: use what it says instead of opening it again. Only to press something in it, click again."
+                )
         return ""
 
     async def _arrived(self) -> None:
@@ -2216,13 +2237,27 @@ class Brain:
         if not title or self._start is None:
             return
         start = self._start.meta["front_title"]
-        if seen is not None and seen.meta["front_title"] not in (title, start):
-            self._left = replace(seen, label=sent_images.LEFT)
-        if self._left is None or self._left.meta["front_title"] in (title, start):
+        now, before = circles.thumb(frame), self._seen_thumb
+        self._seen_thumb = now
+        if any(a.startswith(("type", "write", "press", "drag")) and "esc" not in a for a in self._acted):
+            self._inside.clear()  # something was done: it may say something else now
+        if seen is not None and before and not circles.alike(before, now):
+            was, back = seen.meta["front_title"], any(circles.alike(now, v) for v in self._views)
+            inner = any(circles.alike(before, v) for v in self._inner)
+            if was == title and not back and self._came_by:
+                self._inside.append((before, *self._came_by[1:], replace(frame, label=sent_images.LEFT)))
+                self._inner.append(now)
+            if inner and (back or was != title) or was not in (title, start):
+                self._left, self._left_inner = replace(seen, label=sent_images.LEFT), inner
+        self._views = [*self._views, now][-circles.KEEP :]
+        if self._left is None or not self._left_inner and self._left.meta["front_title"] in (title, start):
+            return
+        if self._left_inner and circles.alike(circles.thumb(self._left), now):
             return
         self.extra_images.append(self._left)
+        what = "a window you opened and left in" if self._left_inner else "the last screen of"
         told = (
-            f"Image {screens + len(self.extra_images)} is the last screen of {self._left.meta['front_title']!r}, where "
+            f"Image {screens + len(self.extra_images)} is {what} {self._left.meta['front_title']!r}, where "
             "you were before: read it there instead of opening it again. It is not the screen now."
         )
         self.feedback.append(told)

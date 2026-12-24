@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -11,7 +12,7 @@ from freefall.commands import parse_line
 from freefall.config import Config
 from freefall.decide.local import LocalDecider
 from freefall.safety.gate import TypedLine
-from freefall.server.console import SECRETS, UNKNOWN, ConsoleLine, why_ask
+from freefall.server.console import SECRETS, UNKNOWN, ConsoleLine, recent_changes, why_ask
 from freefall.server.dispatch import BAR_ASKS_S, WireGate
 from freefall.server.session import Session
 from brain_host import as_brain_host
@@ -46,6 +47,11 @@ IN = "pct exec 124 -- sh -lc "
         "systemctl --failed",
         "systemctl daemon-reload && systemctl restart scanopy-daemon caddy.service && systemctl is-active caddy",
         "service caddy restart",
+        "find /opt -maxdepth 3 \\( -iname '*x*' -o -name y \\) -print 2>/dev/null",
+        "journalctl -u scanopy-server --no-pager -n 100 -l; grep -n '^[[:space:]]*SCANOPY_CLIENT_IP_SOURCE' /opt/x/.env",
+        "grep -n 'APP_LOG_LEVEL\\|APP_BIND_ADDRESS' /opt/x/.env",
+        "curl -s http://192.168.68.112:60072/api/health",
+        "curl -sI -m 5 localhost:8080",
         "grep -n '^SCANOPY_CLIENT_IP_SOURCE' /opt/scanopy/.env || true",
         "grep -nE '^(APP_LOG_LEVEL|APP_BIND_ADDRESS)=' /opt/x/.env",
         "tr '\\0' '\\n' < /proc/$(pgrep -xo scanopy-server)/environ | grep '^SCANOPY_CLIENT_IP_SOURCE=' || true",
@@ -79,6 +85,8 @@ def test_reading_does_not_ask(line):
         'echo "$(rm x)"',
         "cat <(rm x)",
         "find / -delete",
+        "find / \\( -name x \\) -delete",
+        "ls \\(; rm x",
         "find / {-delete,}",
         "find / -name x -exec rm {} +",
         "find / ';' echo -delete",
@@ -131,6 +139,12 @@ def test_reading_does_not_ask(line):
         "apt install x",
         "git push",
         "curl http://x",
+        "curl -s http://192.168.1.5/relay/0?turn=on",
+        "curl -s http://192.168.1.5/reboot",
+        "curl -X POST http://192.168.1.5/health",
+        "curl -o /etc/x http://192.168.1.5/health",
+        "curl -s http://192.168.1.5@evil.com/health",
+        "curl -s http://10.0.0.1.evil.com/health",
         "!!",
         'echo "!!"',
         "ls #x\\",
@@ -277,6 +291,8 @@ def test_removing_a_named_file_asks_and_the_rest_stays_refused(monkeypatch):
 
 
 def test_the_first_change_is_checked_once(monkeypatch):
+    # Something that may only read asks, and leaves the check for the real change.
+    assert run(monkeypatch, 'type "foo --version"', checked=False)[0] == ["allow"]
     line = 'type "echo A=1 >> /etc/x"'
     actions, asked = run(monkeypatch, 'type "ls"', "press return", line, line, "press return", checked=False)
     assert actions == ["allow", "allow", "deny", "allow", "allow"] and len(asked) == 1
@@ -348,6 +364,37 @@ def test_a_page_not_opened_again_does_not_end_the_task(monkeypatch):
     script = ["click 5 5\npress return\n", 'done "Listo."\n']
     ran, asked, told, state = asyncio.run(bar_task(monkeypatch, script))
     assert (ran, asked, state) == ([], [], "done") and "it is open in its tab" in told[1]
+
+
+def test_a_task_is_told_what_earlier_ones_changed(tmp_path, monkeypatch):
+    # Real case, 2026-12-24: it broke a service, and the next task did not know why.
+    def record(name, *lines):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "console.txt").write_text("\n".join(lines) + "\n", "utf-8")
+        events = [{"ev": "task", "text": "corregilo"}, {"ev": "window", "title": "pserver - Proxmox Console"}]
+        (tmp_path / f"{name}.jsonl").write_text("\n".join(map(json.dumps, events)), "utf-8")
+
+    monkeypatch.delenv(sent_images.ENV, raising=False)
+    assert recent_changes() == ""
+    monkeypatch.setenv(sent_images.ENV, str(tmp_path / "2026-12-24_11-32-52"))
+    now = time.mktime((2026, 12, 24, 11, 32, 52, 0, 0, -1))
+    record("2026-12-20_10-00-00", "10:00:01 echo OLD=1 >> /etc/x")
+    assert recent_changes(now) == ""
+    record(
+        "2026-12-24_11-16-02",
+        "11:16:28 systemctl cat scanopy-server",
+        "11:16:54 asked: echo NO=1 >> /opt/scanopy/.env",
+        "11:17:01 echo A=1 >> /opt/scanopy/.env && systemctl restart scanopy-server",
+        "11:17:16 [100 chars]",
+    )
+    told = recent_changes(now)
+    assert told.count("\n- ") == 1 and "11:17:01, asked 'corregilo'" in told and "echo A=1 >> /opt" in told
+    s = Session(Config(provider="fake:"))
+    s.owner = s.only_sensitive = True
+    s.mode = "drive"
+    monkeypatch.setattr("freefall.server.session.recent_changes", lambda: told)
+    b = s.brain(planning=True)
+    assert told in b.hints and told in b.private_hints
 
 
 def test_a_command_it_asked_for_is_in_the_record(tmp_path, monkeypatch):

@@ -49,7 +49,7 @@ from ..safety.gate import (
     search_or_address_field,
 )
 from ..tasks.routines import Recording
-from .console import BROWSERS, CHANGES, ConsoleLine, removes_files
+from .console import BROWSERS, CHANGES, ConsoleLine, changes, removes_files
 
 
 def target(cmd, frame):
@@ -184,9 +184,9 @@ REFUSED = (
 CHECK_FIRST = (
     "was not run yet: it may change something, so check it once. What does the documentation in your notes and pictures "
     "say about this change on this installation, above all where it says to leave it as it is? If it advises against it, "
-    "do not do it, also when an earlier answer of yours proposed it: say why and end with done. Is it already as wanted? "
+    "do not do it, also when an earlier answer of yours proposed it: say why and end with done. Undoing what this app changed and broke is fine. Is it already as wanted? "
     "Then nothing is left to change. Does the line you edit exist as you wrote it (one that starts with # is a comment)? "
-    "If all of it holds, send the command again; after it, check the new value itself, not only that the service is active."
+    "Never make up a value: use only one the documentation lists. If all of it holds, send the command again; after it, check the new value itself, not only that the service is active."
 )
 MAX_TOLD = 3  # refused console lines a task goes on after
 
@@ -323,7 +323,7 @@ class WireGate(SafetyGate):
                 if cmd.verb == "type" and (typed := self.console.as_typed(a["text"])) != a["text"]:
                     a["text"], cmd.raw = typed, f"type {quote(typed)}"  # the client types `raw`
                 why = self.console.ask_type(a["text"], app)
-                if why == CHANGES and not self.checked:
+                if why == CHANGES and not self.checked and changes((self.console.text or "") + a["text"]):
                     self.checked, self.tell = True, CHECK_FIRST
                     sent_images.keep_console((self.console.text or "") + a["text"], "checked first: ")
                     return Verdict("deny", "checked before the first change")

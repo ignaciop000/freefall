@@ -137,10 +137,12 @@ screenshots of the newest 30.
 When Freefall asks you something, type the answer in the bar: each task is told
 the last six requests of the past half hour and how they ended. "Start over"
 forgets them; they are only in memory. They are context, never a yes: sensitive
-steps still ask. The bar moves out of the way when a step lands under it, and
+steps still ask. Each task is also told the commands with which Freefall changed something in a
+console in the last 24 hours, read from the records, also after "Start over" or a restart: what broke
+later may come from one of them. The bar moves out of the way when a step lands under it, and
 goes back when the task ends. With a browser in front the planner gets the titles
 of all its tabs and where they are, also the ones cut off on the screen. In another window or tab it also gets the
-first screenshot of the task again, and back from a page the last one of that page. A task that goes back and forth between the same
+first screenshot of the task again, and back from a page, or from a window inside it, the last one of that. A task that goes back and forth between the same
 screens is told so, then stopped with what it found (`brain/circles.py`).
 
 An orange drop flies to where each step lands. It only draws. Clicks pass through it, screenshots

@@ -233,6 +233,30 @@ def test_a_picture_older_than_its_title_is_not_planned_on(monkeypatch):
     assert sent[1][1][0].jpeg == late
 
 
+def test_a_window_inside_the_page_is_kept_and_not_opened_again(monkeypatch):
+    # Real case, 2026-12-24: a dialog with the commands to run, opened and closed four times.
+    opens, closes = "click 900 404\n", "click 700 100\n"
+    title = "Scanopy - Chrome"
+    brain, sent = docs_brain(monkeypatch, [opens, closes, opens, opens, 'say "Listo."\n'], [title] * 9)
+    shown, real = [0, 1, 0, 0, 1], brain.provider.stream
+    pushed = brain.ring.push
+
+    def push(frame, **kw):  # the pictures in the order of the case; the title never changes
+        n = min(len(sent), len(shown) - 1)
+        return pushed(Frame(picture(shown[n]).jpeg, 1280, 720, frame.t, meta=dict(frame.meta)), **kw)
+
+    brain.ring.push = push
+    assert real
+    asyncio.run(brain.run("corregí estos errores"))
+    dialog = sent[1][1][0].jpeg
+    assert [i.label for i in sent[1][1]] == [""]
+    assert [i.label for i in sent[2][1]] == ["", sent_images.LEFT] and sent[2][1][1].jpeg == dialog
+    assert "already opened a window in this page" in sent[3][0]
+    assert sent[3][1][1].jpeg == dialog
+    ran = [c for c in brain.confirmed if c.startswith("click 900")]
+    assert ["skipped" in c for c in ran] == [False, True, False], "once: it may need to press something in it"
+
+
 def test_an_answer_on_the_same_screen_is_final_at_once(monkeypatch):
     brain, sent = away_brain(monkeypatch, ['say "¿Cuál?"\n'] * 3, ["Scanopy"])
     assert asyncio.run(brain.run("corregí esto")).status == "asked"
