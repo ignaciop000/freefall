@@ -69,20 +69,16 @@ pub fn disclosure(a: &Args) -> String {
 /// The binary: `--fake` runs the fake backends on any OS; otherwise the real
 /// Windows backends (Windows only).
 pub fn main() -> i32 {
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let windowed = args.iter().any(|a| a == UI_FLAG);
-    args.retain(|a| a != UI_FLAG);
-    let parse = if windowed {
-        runner::parse_window_args
+    let windowed = std::env::args().skip(1).any(|a| a == UI_FLAG);
+    let parsed = if windowed {
+        let args: Vec<String> = std::env::args().skip(1).filter(|a| a != UI_FLAG).collect();
+        runner::or_exit_code(runner::parse_window_args(&args))
     } else {
-        runner::parse_args
+        runner::cli_args()
     };
-    let a = match parse(&args) {
+    let a = match parsed {
         Ok(a) => a,
-        Err(e) => {
-            eprintln!("{e}");
-            return 2;
-        }
+        Err(code) => return code,
     };
     if windowed {
         return main_ui(a);

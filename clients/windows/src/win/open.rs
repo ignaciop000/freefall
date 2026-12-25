@@ -197,7 +197,10 @@ fn open_target(target: &OpenTarget) -> Result<(), String> {
                         && !DESKTOP.contains(&probe::class_name(h).as_str())
                         && [probe::app_id(owner.pid), window_app_id(h.0 as isize)].contains(id))
             };
-            if let Some(done) = bring_forward(&runs) {
+            // Never one that is open already: it may be running something of
+            // the user's, and what is typed next would go to that.
+            let console = open::opens_console(target);
+            if !console && let Some(done) = bring_forward(&runs) {
                 return done;
             }
             let id = id.as_deref().ok_or(NOT_FOUND)?;
@@ -207,6 +210,13 @@ fn open_target(target: &OpenTarget) -> Result<(), String> {
             wait_for(|waited| {
                 let now = Front::now();
                 let path = probe::image_path(now.pid).map(|p| p.to_lowercase());
+                if console {
+                    // Windows Terminal hosts them all, from one program.
+                    let host = path
+                        .as_deref()
+                        .is_some_and(|p| open::console(p) || p.ends_with(r"\conhost.exe"));
+                    return host && now.is_new(&before);
+                }
                 let is = |a: Option<String>| a.is_some_and(|a| a.eq_ignore_ascii_case(id));
                 let same = (exe.is_some() && exe == path) || is(probe::app_id(now.pid)) || is(window_app_id(now.hwnd));
                 // Some shortcuts start another program: a new window counts
@@ -232,7 +242,7 @@ fn open_target(target: &OpenTarget) -> Result<(), String> {
             std::thread::sleep(LOADS);
             // A splash screen may have made way for the app's window.
             let now = Front::now();
-            if now.pid == shown.pid || runs_in_front(&now, &runs) {
+            if now.pid == shown.pid && (!console || now.hwnd == shown.hwnd) || !console && runs_in_front(&now, &runs) {
                 Ok(())
             } else {
                 Err("open_timeout".into())

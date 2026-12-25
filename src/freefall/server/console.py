@@ -37,14 +37,15 @@ _ANY = frozenset(
     "ls dir cat head tail grep egrep fgrep zgrep zcat wc stat du df free uptime whoami id groups uname pwd echo ps "
     "pgrep netstat lsblk lscpu lsusb lspci lsmod lsof which whereis dig nslookup ping traceroute tracepath nproc "
     "readlink realpath basename dirname cut tr column cmp md5sum sha256sum strings nl tac true false test cd sleep "
-    "jq clear last who findstr tasklist systeminfo ver pveversion apt-cache dpkg-query snmpget snmpwalk getent".split()
+    "jq clear last who findstr tasklist systeminfo ver tracert pathping getmac pveversion apt-cache dpkg-query snmpget snmpwalk getent".split()
 )
 _CMDLETS = frozenset(
     "get-content get-childitem get-item get-itemproperty get-process get-service get-date get-location get-help "
     "get-command get-computerinfo get-netipaddress get-netipconfiguration get-nettcpconnection get-eventlog "
     "get-winevent get-volume get-disk get-psdrive get-host get-filehash select-object select-string measure-object "
     "sort-object group-object format-table format-list test-path test-connection test-netconnection "
-    "resolve-dnsname out-string".split()
+    "resolve-dnsname out-string out-null where-object get-netneighbor get-netadapter get-netroute "
+    "get-dnsclientcache get-dnsclientserveraddress get-unique format-wide".split()
 )
 _SHOWS = {
     "systemctl": "status show cat is-active is-enabled is-failed list-units list-unit-files list-timers "
@@ -72,6 +73,11 @@ _ONLY = {
     "iptables": r"-[LSnv]+|--line-numbers",
     "ufw": r"status|verbose|numbered",
     "ipconfig": r"/all",
+    "arp": r"-[aen]|[\d.]+",
+    "route": r"print|-[46n]",
+    "nmap": r"-sn|-n|-F|-PR|-T[0-5]|--open|[\d./,-]+",
+    "arp-scan": r"-l|--localnet|-q|--interface=\w+",
+    "fping": r"-[aqgAsn]+|[\d./]+",
     "sort": r"-[nruhVfbk0-9,.t:]+|[\w./*][\w./*-]*",
     "uniq": r"-[cduiz]+",
     "tree": r"-[adfLhDpug]+|\d+|[\w./][\w./-]*",
@@ -110,6 +116,24 @@ _HEALTH = re.compile(
 _SED = re.compile(r"(\d+|\$|/[^/]*/)?(,(\d+|\$|/[^/]*/))?p")
 _XARGS = frozenset("grep cat ls head tail wc stat md5sum sha256sum basename dirname".split())
 _PREFIX = re.compile(r"(SYSTEMD_PAGER|PAGER|GIT_PAGER)=(cat)?|(LC_ALL|LANG)=[\w.-]*")
+# The user's own Windows consoles, where nothing hides a key that is shown.
+_LOCAL_SECRET = re.compile(
+    r"\.(ssh|aws|codex|claude|kube|docker|gnupg|azure|npmrc|git-credentials)\b|auth\.json|token|secret|passw|credential|"
+    r"api_?key|cookies|login data|\.(pem|ppk|reg)\b|\benv:(?!\w)|"
+    r"\benv:(?!(userprofile|username|computername|temp|tmp|path|appdata|localappdata|programfiles|windir|os|homepath)\b)|"
+    r"%(?!(userprofile|username|computername|temp|tmp|path|appdata|localappdata|programfiles|windir|os|homepath)%)\w{2,}%",
+    re.IGNORECASE,
+)
+_LOCAL_PRINTS = re.compile(
+    r"\b(get-content|type|cat|head|tail|more|findstr|select-string|sort|get-item)\b", re.IGNORECASE
+)
+_NUL = re.compile(r"(?<!\S)[12*]?>\s*(\$null|nul)(?=\s|$|[;|)}])", re.IGNORECASE)
+# The same look at each address of a network: what is in the braces decides.
+_EACH = (
+    re.compile(r"(?<!\S)\(?\d{1,3}\.\.\d{1,3}\)? ?\| ?(?:foreach-object|foreach|%) ?\{([^{}]*)\}", re.IGNORECASE),
+    re.compile(r"(?<!\S)foreach ?\(\$\w+ in \(?\d{1,3}\.\.\d{1,3}\)?\) ?\{([^{}]*)\}", re.IGNORECASE),
+    re.compile(r"^for /l %\w in \(\d+, ?\d+, ?\d+\) do @?(?=\w)", re.IGNORECASE),
+)
 _QUOTES = "\u2018\u2019\u201a\u201b\u201c\u201d\u201e"  # PowerShell reads these as ' and "
 
 
@@ -456,6 +480,21 @@ def removes_files(text: str) -> str | None:
     return "; ".join(rest) if removes else None
 
 
+# A filter that compares properties with plain values runs nothing.
+_COMPARES = r"""\$_\.\w+(?: -(?:not)?(?:eq|ne|like|match|in|gt|ge|lt|le|contains) (?:'[^'`$]*'|"[^"`$]*"|\$(?:true|false|null)|[\d.]+))?"""
+_FILTER = re.compile(
+    rf"(?:\bwhere-object|\bwhere|(?<=\| )\?) ?\{{ ?{_COMPARES}(?: -(?:and|or) {_COMPARES})* ?\}}", re.IGNORECASE
+)
+
+
+def _local(text: str) -> str:
+    """A line for a Windows console as the reader below takes it."""
+    text = _FILTER.sub("Where-Object State", _NUL.sub(" ", text))
+    for each in _EACH:
+        text = each.sub(lambda m: m[1] if m.re.groups else "", text)
+    return text
+
+
 def why_ask(text: str, app: str | None = None) -> str:
     """Why running `text` asks first, or "" when all of it only reads (or
     restarts a service)."""
@@ -463,12 +502,15 @@ def why_ask(text: str, app: str | None = None) -> str:
         bare = any(_bare(p) for p in _statements(text)[::2])
         text = text.replace(" | " + MASK, "")
         text = _ENVIRON.sub("grep --include=.env ", text)
+    else:
+        bare = _LOCAL_SECRET.search(text) or _CONFIG.search(text) and _LOCAL_PRINTS.search(text)
+        text = _local(text)
     try:
         if not _line_reads(text, app not in _BROWSERS):
             return CHANGES
     except _Unread:
         return CHANGES
-    return SECRETS if app in _BROWSERS and bare or _shows_secret(text) else ""
+    return SECRETS if bare or _shows_secret(text) else ""
 
 
 # Lines that surely change something, among those not known to only read.
@@ -480,8 +522,21 @@ _WRITES = re.compile(
 )
 
 
+# The same in PowerShell and the Command Prompt.
+_WRITES_WIN = re.compile(
+    r"(?:^|[;|&]\s*)(del|erase|rd|rmdir|ren|md|robocopy|xcopy|setx|taskkill|netsh|sc|reg|winget|shutdown)\s",
+    re.IGNORECASE,
+)
+_CMDLET_WRITES = re.compile(
+    r"(?<![\w-])(set|remove|new|rename|move|copy|clear|add|stop|start|restart|enable|disable|install|uninstall|update|"
+    r"register|unregister|invoke)-(?!\w*-)[a-z]{3,}\s|(?<![\w-])out-file\s",
+    re.IGNORECASE,
+)
+
+
 def changes(text: str) -> bool:
-    return _WRITES.search(_QUIET.sub(" ", text)) is not None
+    text = _NUL.sub(" ", _QUIET.sub(" ", text))
+    return any(p.search(text) for p in (_WRITES, _WRITES_WIN, _CMDLET_WRITES))
 
 
 CHANGES_KEPT_S = 24 * 3600

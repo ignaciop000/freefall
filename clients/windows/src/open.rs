@@ -10,8 +10,12 @@
 //!   and never `\\server\share`: just looking at one would send the user's
 //!   credentials to that server.
 //! - A web page opens in the user's browser: http and https only.
-//! - Consoles, script hosts, the Run box and the registry editor never open,
-//!   nor does Freefall itself ([`blocked`]): typing there runs commands.
+//! - Of the consoles only PowerShell, the Command Prompt and Windows Terminal
+//!   open ([`console`]), plain and in a window of their own: one that is there
+//!   already may be running something of the user's. What is typed in them
+//!   passes the brain's console rules, which ask before a change.
+//! - Other shells, script hosts, prompts whose shortcut runs a script, the Run
+//!   box and the registry editor never open, nor does Freefall ([`blocked`]).
 //! - An app that is already running is brought forward, not started twice.
 //!
 //! Only drive mode on the full screen opens anything. A Private session has
@@ -90,6 +94,27 @@ const SHELLS: [&str; 42] = [
     "regedt32",
 ];
 
+/// The consoles `open` may start, by program.
+pub fn console(path: &str) -> bool {
+    let file = file_name(path).to_lowercase();
+    let stem = file.strip_suffix(".exe").unwrap_or(&file);
+    ["cmd", "powershell", "pwsh", "windowsterminal"].contains(&stem)
+}
+
+/// The same by AppUserModelID, for the ones from the Store.
+pub fn console_id(id: &str) -> bool {
+    let id = id.to_lowercase();
+    ["microsoft.windowsterminal_", "microsoft.powershell_"]
+        .iter()
+        .any(|p| id.starts_with(p))
+}
+
+/// Whether what `resolve` picked is a console, which always gets a new window.
+pub fn opens_console(target: &OpenTarget) -> bool {
+    matches!(target, OpenTarget::App { id, exe }
+        if exe.as_deref().is_some_and(console) || id.as_deref().is_some_and(console_id))
+}
+
 /// Whether `open` must leave the program at `path` alone.
 pub fn blocked(path: &str) -> bool {
     let file = file_name(path).to_lowercase();
@@ -134,7 +159,13 @@ pub fn shows_folder(title: &str, shown: &str, path: &str) -> bool {
 }
 
 impl Entry {
+    fn console(&self) -> bool {
+        !self.args && self.target.as_deref().map_or(console_id(&self.id), console)
+    }
     fn blocked(&self) -> bool {
+        !self.console() && self.by_name()
+    }
+    fn by_name(&self) -> bool {
         self.target.as_deref().is_some_and(blocked) || blocked_id(&self.id)
     }
     /// The program it runs, for a shortcut to one.
@@ -264,7 +295,12 @@ pub fn resolve(name: &str, sys: &dyn System) -> Result<OpenTarget, String> {
     // is not one of the many prompts that run in it.
     for args in [false, true] {
         let runs = |e: &&Entry| e.args == args && e.exe().is_some_and(|t| exe_matches(t, name));
-        let programs: Vec<_> = entries.iter().filter(runs).collect();
+        let mut programs: Vec<_> = entries.iter().filter(runs).collect();
+        // Windows lists its 32-bit PowerShell too.
+        let old = |e: &&Entry| e.console() && e.exe().is_some_and(|t| t.to_lowercase().contains(r"\syswow64\"));
+        if programs.iter().any(|e| !old(e)) {
+            programs.retain(|e| !old(e));
+        }
         if !programs.is_empty() {
             return start(programs);
         }
@@ -387,6 +423,14 @@ mod tests {
                 false,
             ),
             e("Command Prompt", "Cmd", r"C:\Windows\system32\cmd.exe", false),
+            e("Windows PowerShell", "Ps", PS, false),
+            e(
+                "Windows PowerShell (x86)",
+                "Ps86",
+                r"C:\Windows\syswow64\WindowsPowerShell\v1.0\powershell.exe",
+                false,
+            ),
+            e("Dev PowerShell", "Dev", PS, true),
             e("VS Prompt", "Vs", r"C:\Windows\system32\cmd.exe", true),
             e("Terminal", "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", "", false),
             e(
@@ -413,6 +457,7 @@ mod tests {
         ])
     }
 
+    const PS: &str = r"C:\Windows\system32\WindowsPowerShell\v1.0\powershell.exe";
     const CHROME: &str = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
 
     fn app(name: &str) -> (String, Option<String>) {
@@ -466,17 +511,33 @@ mod tests {
     }
 
     #[test]
-    fn consoles_and_the_registry_editor_never_open() {
+    fn a_plain_console_opens_in_its_own_window() {
+        for (name, id) in [
+            ("Command Prompt", "Cmd"),
+            ("CMD.EXE", "Cmd"),
+            ("Windows PowerShell", "Ps"),
+            ("powershell", "Ps"),
+            ("Terminal", "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"),
+        ] {
+            assert_eq!(app(name).0, id, "{name}");
+            assert!(opens_console(&resolve(name, &start()).unwrap()), "{name}");
+        }
+        for name in ["chrome", "calculator", "Downloads", "https://clarin.com"] {
+            assert!(!opens_console(&resolve(name, &start()).unwrap()), "{name}");
+        }
+    }
+
+    #[test]
+    fn scripts_other_shells_and_the_registry_editor_never_open() {
         for name in [
-            "Command Prompt",
-            "cmd",
-            "CMD.EXE",
+            "Dev PowerShell",
             "VS Prompt",
-            "Terminal",
             "Run",
             "Registry Editor",
-            "powershell",
+            "powershell_ise",
             "pwsh.exe",
+            "python",
+            "wsl",
             "ubuntu2404",
             "freefall-windows",
         ] {

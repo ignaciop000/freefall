@@ -94,7 +94,7 @@ final class SpeechModels: ObservableObject {
             var ok = false
             if (try? p.run()) != nil {
                 var buffer = Data()
-                while case let d = out.fileHandleForReading.availableData, !d.isEmpty {
+                while let d = PipeRead.wait(out.fileHandleForReading) {  // not availableData: it raises on EAGAIN (#591)
                     buffer.append(d)
                     while let nl = buffer.firstIndex(of: 10) {
                         let text = String(decoding: buffer[..<nl], as: UTF8.self)

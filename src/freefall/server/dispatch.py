@@ -15,12 +15,13 @@ from ..act.quartz import DryRunBackend
 from ..act.events import sync_held
 from ..act.executor import Executor, ExecResult
 from ..brain import circles, sent_images
-from ..brain.loop import STOPPED_BEFORE_SEND, Brain
+from ..brain.loop import NO_ACKNOWLEDGEMENT, STOPPED_BEFORE_SEND, Brain
 from ..clock import ActionTiming
 from ..commands import (
     COORD_VERBS,
     ELEMENT_REF_VERBS,
     GUIDE_VERBS,
+    MAX_ACT_LINES,
     MUTATING,
     Command,
     describe_command,
@@ -256,6 +257,11 @@ CAN_BE_UNDONE = (
     "One thing is missing in your answer: you replaced a file that a package may own, so the next upgrade of that package "
     "can bring the old problem back. Send the same answer again in the user's language with one more sentence that says so "
     "and how to avoid it (on Debian apt-mark hold PACKAGE, which also holds back its security fixes). Run nothing more."
+)
+# Consoles `open` starts, always as a new window with an empty prompt.
+OPENS_CONSOLE = re.compile(
+    r"(windows )?powershell( \(x86\))?|pwsh|cmd|command prompt|s[ií]mbolo del sistema|(windows )?terminal",
+    re.IGNORECASE,
 )
 STILL_THERE = (
     "- These changes of yours are still in place:\n{}\n  Undo now each one that has to do with what the user reported, "
@@ -774,6 +780,29 @@ class WireSink(Executor):
         # last await before a line is posted.
         self.stopping = lambda: False
         self.releasing = lambda: False
+        # Words of a streaming say line are on the client's card, and its
+        # complete `say` has not been sent yet (SayStream).
+        self.say_open = False
+        self._sending: set[asyncio.Task] = set()
+
+    async def partial(self, text: str) -> None:
+        """SayStream: the words of a say line the model is still writing."""
+        self.say_open = True
+        with suppress(Exception):  # never fails the turn: the line still comes whole
+            await self.s.emit("say.partial", text=text)
+
+    def withdraw(self) -> None:
+        """SayStream: the streamed words' line will not run; the client takes them back.
+        Sync, so a stopped or cancelled turn can call it on its way out."""
+        if self.say_open:
+            self.say_open = False
+            task = asyncio.ensure_future(self._withdrawn())
+            self._sending.add(task)
+            task.add_done_callback(self._sending.discard)
+
+    async def _withdrawn(self) -> None:
+        with suppress(Exception):  # a closed connection has no card left to clear
+            await self.s.emit("say.partial", text="", withdrawn=True)
 
     async def execute(self, cmd, frame):
         s = self.s
@@ -783,6 +812,7 @@ class WireSink(Executor):
             # The brain refuses these first; this holds even if a caller skips it.
             return ExecResult(cmd, error="guide_mode: Guide never acts")
         if cmd.verb == "say":
+            self.say_open = False  # the complete line replaces the streamed words
             await s.emit("say", text=cmd.args["text"])
         if cmd.verb == "task":
             await s.publish_tasks()
@@ -837,8 +867,14 @@ class WireSink(Executor):
             return ExecResult(cmd, error=s.held_message())
         s.sent_cmd_id = s.cmd_id
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
-        if not reply or reply.get("ok") is not True:
-            return ExecResult(cmd, error=(reply or {}).get("error") or "no acknowledgement")
+        if reply is None:
+            # Sent, and the app never answered: it may have run. The planner is
+            # told that, not "it failed", so it checks the screen instead of
+            # repeating a click that already happened.
+            return ExecResult(cmd, error=NO_ACKNOWLEDGEMENT)
+        if not isinstance(reply, dict) or reply.get("ok") is not True:
+            error = reply.get("error") if isinstance(reply, dict) else None
+            return ExecResult(cmd, error=error or "refused by the app")
         if cmd.verb in MUTATING:
             acked = s.clock.now()
             s.acted.append((acked, cmd.verb, cmd.raw))
@@ -885,8 +921,8 @@ RECOVERY_HINTS = {
     "open_not_found": "no app or folder has that name on this computer. Use the exact app name (a web page needs "
     "its whole address: https://...), or do the job in an app that is already open.",
     "open_ambiguous": "more than one app has that name. Use the full name as the Start menu shows it, or click it.",
-    "open_blocked": "Freefall does not open consoles, script hosts or the registry editor. Do the task in another app, "
-    "or tell the user with say that this needs one.",
+    "open_blocked": "Freefall opens no script hosts, other shells or the registry editor. For a command on this computer "
+    'open "Windows PowerShell"; for one on a server use its console in the browser. Or do the task in another app.',
     "open_timeout": "it did not come to the front in time, and may still be opening. Look at the screenshot: if its "
     "window is there, click it; otherwise wait 2000.",
     "off_target_app": "this session is limited to one app, so another app or a folder cannot be opened. Do the "
@@ -1013,6 +1049,29 @@ class SessionBrain(Brain):
     unwritten = False  # the last text was refused and nothing was typed since
     _refused_line = None  # the last action line, when the client refused it
     stops_on_refused_line = False  # _dispatch below stops or recovers on each line
+    # Planner turns of the last refused line and of the last line that ran:
+    # a turn whose last line was refused counts as refused even when a line
+    # before it ran, or the limit is never reached by a batch that ends in a
+    # refusal every turn (type, then open a folder that is not there).
+    _refused_turn_no = 0
+    _ran_turn_no: int | None = None
+
+    def _posted_nothing(self, cmd, error):
+        return posted_nothing(error, cmd, self.executor.s)
+
+    def _ended_unrefused(self):
+        """The refusals in a row start over once an earlier planner turn ran
+        a line and ended without a refusal after the last refused one."""
+        if self._ran_turn_no is not None and self._refused_turn_no < self._ran_turn_no < self._turn_no:
+            self._recoveries = 0
+
+    def _count_refusal(self):
+        """A refused line. Instant commands and routine steps (no planner
+        turn) count as before. Returns the refusals in a row before this one."""
+        if self._turn_no >= 1:
+            self._ended_unrefused()
+            self._refused_turn_no = self._turn_no
+        return self._recoveries
 
     def _app_check(self):
         if self.unwritten:
@@ -1091,6 +1150,8 @@ class SessionBrain(Brain):
         """A line the Windows app refused for another window in front, after
         it may have sent part of it (a Return in a typed text can have gone
         out): a send in it counts as sent, so the next send there asks."""
+        if super()._may_have_sent(cmd, error):
+            return True
         return bool(covered(error, cmd, self.executor.s)) and in_parts(cmd)
 
     def frontmost_app(self):
@@ -1273,14 +1334,14 @@ class SessionBrain(Brain):
                     sent_images.keep_told(CHANGED_THERE)
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
-            elif (why := covered(error, cmd, s)) and self._recoveries < MAX_RECOVERIES:
+            elif (why := covered(error, cmd, s)) and self._count_refusal() < MAX_RECOVERIES:
                 self._recoveries += 1
                 self.feedback.append(why)
                 self._refused_may_have_run = in_parts(cmd)
                 seen = s.ring.newest()
                 if in_parts(cmd) and not await s.ring.wait_for(lambda f: f.seq > seen.seq, 5):
                     self.killswitch.trigger("no fresh frame")
-            elif (hint := recoverable(error, s.mode)) and self._recoveries < MAX_RECOVERIES:
+            elif (hint := recoverable(error, s.mode)) and self._count_refusal() < MAX_RECOVERIES:
                 # The client refused the line and posted nothing: tell the
                 # planner why and let it try another way on the next turn.
                 self._recoveries += 1
@@ -1288,14 +1349,24 @@ class SessionBrain(Brain):
                     self.gate.filled_document = self.unwritten = True
                 line = f"type ({len(cmd.args['text'])} characters)" if cmd.verb == "type" else cmd.raw
                 self.feedback.append(f"{line} did not run ({error.split(':')[0]}): {hint}")
+            elif self._repeat_blocked and (why or hint):
+                # The repeat guard already skipped a line of this turn, a third
+                # copy of the last two: the turn ends as stuck with its reason.
+                pass
             else:
                 silence = NOBODY if getattr(self.gate, "unanswered", False) else ""
                 self.killswitch.trigger(timing.extra.get("stop_reason") or silence or "command failed or denied")
         elif cmd.verb == "note":
             await s.publish_tasks()
         elif cmd.verb in MUTATING:
-            self._recoveries = 0
+            if self._turn_no >= 1:
+                self._ended_unrefused()
+                self._ran_turn_no = self._turn_no  # starts the count over once its turn ends unrefused
+            else:
+                self._recoveries = 0
             self._refused_line = None
+            if cmd.verb == "open" and OPENS_CONSOLE.fullmatch(cmd.args["text"].strip().removesuffix(".exe")):
+                self.gate.console = ConsoleLine()
             self._console_ran = getattr(self.gate, "in_console", False) and (
                 presses_return(cmd) or cmd.verb in TEXT_VERBS and cmd.args["text"].endswith("\n")
             )
@@ -1375,15 +1446,32 @@ class SessionBrain(Brain):
         await self.report_updates()
         return result
 
-    async def run(self, task):
-        result = await super().run(task)
+    async def run(self, task, **kw):
+        result = await super().run(task, **kw)
         await self.report_updates()
         return result
 
-    async def raw(self, lines):
+    async def raw(self, lines, untasked=True):
+        """Run command lines the caller wrote (MCP act, Live act, Insert,
+        Instant) through the gate and the client. `untasked`: no task text
+        stands behind them, so a pixel line on no known element asks when the
+        offline check scores it (gate.assess); Instant passes False, the
+        user's own spoken command at their pointer."""
         frame = self.ring.newest()
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")
+        if any(not isinstance(line, str) for line in lines):
+            # A batch is text. Refuse a number or a null here, where the caller
+            # can see which of its lines was not a string, instead of letting the
+            # line parser fail with an AttributeError deep in the call.
+            raise ValueError("invalid command batch: every line must be a string")
+        if len(lines) > MAX_ACT_LINES:
+            # Refused before any line is parsed or posted: running only the first
+            # few and reporting on them would make the caller retry the batch and
+            # repeat what already ran.
+            raise ValueError(
+                f"invalid command batch: {len(lines)} lines; one act call takes at most {MAX_ACT_LINES} and none ran"
+            )
         # The table read for this frame, as a planner turn waits for it
         # (BrainLoop._turn): the client sends it just after the frame.
         table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
@@ -1391,11 +1479,15 @@ class SessionBrain(Brain):
         if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
             raise ValueError("invalid command batch")
         self.task = "Direct commands"
+        self._step_start_t = self.clock.now()  # a `wait` in this batch counts from its own lines
         # The gate names what a pixel click lands on from this table (a
         # password field, a Pay button), as in a model turn.
         self.table, self._table_for = table, frame.seq
         # Keys an earlier act holds down turn these lines into chords, as in a turn.
         self._planned_held = set(self.gate.held)
+        # No task text stands behind these lines (gate.assess, `untasked`);
+        # cleared when the batch ends.
+        self.gate.untasked = untasked
         with self.acting():
             try:
                 for i, cmd in enumerate(commands, 1):
@@ -1411,14 +1503,19 @@ class SessionBrain(Brain):
                         self.table = await self.elements.wait_for(newest.seq, frame.width, frame.height)
                         self._table_for = newest.seq
                     t = self.clock.now()
+                    # The whole batch is known. `i` counts from 1, so
+                    # commands[i:] is every line after this one.
+                    self._lines_after = lambda i=i: list(commands[i:])
                     await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame)
                     last = self.timings[-1].extra
                     if self.interrupted.is_set() or last["verdict"] == "deny" and not last.get("soft"):
                         break
             finally:
+                self._lines_after = lambda: None
                 # MCP act, Live act and Insert end here, and the caller then goes
                 # back to Listening: never leave the mouse button down.
                 await self._let_go_bounded("direct commands ended")
+                self.gate.untasked = False
         return self.confirmed
 
     async def _release_after_stalled_move(self):

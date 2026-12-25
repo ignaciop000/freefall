@@ -22,7 +22,8 @@
 use std::cell::{Cell, RefCell};
 use std::io::{BufRead, Write};
 use std::rc::Rc;
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError, channel};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -236,30 +237,32 @@ impl Ui {
     /// stop, or a window that is gone, is never a yes.
     pub fn consent(self: &Rc<Self>) -> consent::Ask {
         let ui = self.clone();
-        Box::new(move |question: &str| {
+        Box::new(move |question: &str, idle: &mut dyn FnMut()| {
             // Without the part about the keys of a terminal.
             let text = question.split(" Press Enter").next().unwrap_or(question);
-            let answer = ui.wait_for_yes(CONSENT_ID, "consent", text);
+            let answer = ui.wait_for_yes(CONSENT_ID, "consent", text, idle);
             Some(if answer { "yes" } else { "no" }.to_string())
         })
     }
 
     /// The question before the first Drive task (`consent::drive`).
     pub fn drive_consent(&self) -> bool {
-        self.wait_for_yes(DRIVE_ID, "drive", DRIVE_QUESTION)
+        self.wait_for_yes(DRIVE_ID, "drive", DRIVE_QUESTION, &mut || {})
     }
 
-    /// Ask, and wait for the answer to this question.
-    fn wait_for_yes(&self, wanted: &str, kind: &str, text: &str) -> bool {
+    /// Ask, and wait for the answer to this question; `idle` runs meanwhile
+    /// (it keeps the connection to the brain open).
+    fn wait_for_yes(&self, wanted: &str, kind: &str, text: &str, idle: &mut dyn FnMut()) -> bool {
         self.ask(wanted, kind, text, None);
         let answer = loop {
-            match self.replies.recv() {
+            match self.replies.recv_timeout(Duration::from_millis(50)) {
+                Err(RecvTimeoutError::Timeout) => idle(),
                 Ok(Reply::Answer { id, yes }) if id == wanted => {
                     self.note(json!({"ev": "answer", "id": id, "yes": yes}));
                     break yes;
                 }
                 Ok(Reply::Answer { .. }) => {}
-                Ok(Reply::Stop) | Err(_) => {
+                Ok(Reply::Stop) | Err(RecvTimeoutError::Disconnected) => {
                     self.stopped.set(true);
                     break false;
                 }
@@ -440,7 +443,7 @@ mod tests {
             }
             drop(send);
             let ui = Ui::new(Box::new(std::io::sink()), recv);
-            let answer = ui.consent()("Freefall sends your screen. Press Enter to accept: ");
+            let answer = ui.consent()("Freefall sends your screen. Press Enter to accept: ", &mut || {});
             (answer.unwrap(), ui.stopped())
         };
         let answer = |id: &str, yes| Reply::Answer { id: id.into(), yes };

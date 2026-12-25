@@ -33,51 +33,15 @@ import httpx
 from ..config import Config, split_spec
 from ..platforms import THIS_COMPUTER
 from ..providers._http import _safe_error_text, client
-from .local_speech import LocalSpeechError, LocalTranscription, is_local
+from ..redact import redact
 
-LOCAL_VENDOR = "whisper-local"
+# LANGUAGES and voice_stays_local are still imported from here; they live
+# where the brain can read them at start without the HTTP clients.
+from .languages import LANGUAGES, language_name, normalize_language  # noqa: F401
+from .local_speech import LOCAL_VENDOR, LocalSpeechError, LocalTranscription, is_local, voice_stays_local  # noqa: F401
+
 LOCAL_RATE = 16000  # what Whisper models take; resampling here keeps the server simple
 LOCAL_DEFAULT_MODEL = "whisper-1"  # whisper.cpp ignores the name; faster-whisper servers want a real one
-
-# Codes for the languages the docs and the app offer. Any ISO 639-1 code works.
-LANGUAGES = {
-    "en": "English",
-    "es": "Spanish",
-    "fr": "French",
-    "de": "German",
-    "pt": "Portuguese",
-    "ar": "Arabic",
-    "hi": "Hindi",
-    "zh": "Chinese",
-    "ja": "Japanese",
-    "ko": "Korean",
-    "ru": "Russian",
-    "it": "Italian",
-    "nl": "Dutch",
-    "pl": "Polish",
-    "tr": "Turkish",
-    "uk": "Ukrainian",
-}
-_CODE = re.compile(r"^[a-z]{2,3}$")
-
-
-def normalize_language(code: str | None) -> str:
-    """ "es", "ES", "pt-BR", "pt_BR" -> "es", "es", "pt", "pt". "" or "auto" -> "".
-
-    Whisper takes the bare ISO 639-1 code; the region only matters to the
-    planner, which reads the same language either way."""
-    raw = (code or "").strip().lower().replace("_", "-")
-    if raw in {"", "auto", "detect"}:
-        return ""
-    base = raw.split("-", 1)[0]
-    if not _CODE.match(base):
-        raise ValueError(f"unknown language {code!r}: use an ISO 639-1 code such as es, fr or pt-BR, or auto")
-    return base
-
-
-def language_name(code: str | None) -> str:
-    base = normalize_language(code)
-    return LANGUAGES.get(base, base)
 
 
 VENDOR_LABELS = {"openai": "OpenAI", "groq": "Groq", "deepseek": "DeepSeek", "gemini": "Gemini"}
@@ -255,6 +219,39 @@ def loopback_url(url: str) -> str:
     return str(u).rstrip("/")
 
 
+def safe_url(url: str) -> str:
+    """`url` as scheme://host:port/path: no user name, password, query or
+    fragment, any of which can hold a credential. "(URL hidden)" when it
+    does not parse into a host."""
+    try:
+        u = httpx.URL(url)
+        if not u.host:
+            raise ValueError(url)
+        port = f":{u.port}" if u.port else ""
+        host = f"[{u.host}]" if ":" in u.host else u.host
+        return f"{u.scheme}://{host}{port}{u.path.rstrip('/')}"
+    except Exception:
+        return "(URL hidden)"
+
+
+def _credential_free(match: re.Match[str]) -> str:
+    """A URL found in a reason: reduced to safe_url when it has a user name,
+    query or fragment; kept as written otherwise (a placeholder such as
+    http://127.0.0.1:PORT/v1 does not parse, and holds nothing to hide)."""
+    url = match.group(0)
+    return safe_url(url) if any(c in url for c in "@?#") else url
+
+
+def setting_detail(detail: str, raw_url: str) -> str:
+    """A refused speech setting's reason, safe for brain.log and last_error:
+    the configured URL (quoted or not) and any other URL in it reduced to
+    safe_url, then configured keys and token shapes redacted."""
+    if raw_url:
+        detail = detail.replace(repr(raw_url), repr(safe_url(raw_url))).replace(raw_url, safe_url(raw_url))
+    detail = re.sub(r"\b[A-Za-z][A-Za-z0-9+.\-]*://[^\s'\"<>]+", _credential_free, detail)
+    return redact(detail)
+
+
 class LocalWhisper(OpenAITranscription):
     """OpenAI-compatible transcription on a Whisper server bound to loopback.
 
@@ -326,19 +323,20 @@ async def probe_local(base_url: str, timeout_s: float = 1.0) -> str:
     try:
         base = loopback_url(base_url)
     except LocalURLError as exc:
-        return f"REFUSED: {exc}"
+        return f"REFUSED: {setting_detail(str(exc), base_url)}"
+    shown = safe_url(base)
     origin = str(httpx.URL(base).copy_with(path="/", query=None, fragment=None))
     async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=timeout_s) as c:
         for url in (f"{base}/models", origin):
             try:
                 r = await c.get(url)
             except httpx.TransportError:
-                return f"not running ({base})"
+                return f"not running ({shown})"
             if r.is_redirect:
-                return f"REFUSED: {url} redirects elsewhere"
+                return f"REFUSED: {safe_url(url)} redirects elsewhere"
             if r.status_code < 400:
-                return f"answers at {base}"
-    return f"answers at {base} (HTTP {r.status_code} on GET; transcription not checked)"
+                return f"answers at {shown}"
+    return f"answers at {shown} (HTTP {r.status_code} on GET; transcription not checked)"
 
 
 class AudioTooLong(RuntimeError):
@@ -419,13 +417,6 @@ class FakeSTT:
         secs = len(pcm) / 2 / rate
         n = max(1, min(len(words), int(secs * 3)))
         return " ".join(words[:n])
-
-
-def voice_stays_local(config: Config) -> bool:
-    """True when speech-to-text is the loopback Whisper server or a speech
-    model the brain runs itself ("Voice stays on this Mac"). Live mode, which
-    streams the mic to its model, is refused then."""
-    return split_spec(config.stt)[0] == LOCAL_VENDOR or is_local(config.stt)
 
 
 def make_stt(spec: str, config: Config) -> STT:
