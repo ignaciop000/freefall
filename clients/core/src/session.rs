@@ -376,6 +376,10 @@ impl<T: Transport> Client<T> {
             } else {
                 Vec::new()
             },
+            apps: match &self.b.launcher {
+                Some(launcher) if self.names_landings() => launcher.apps(),
+                _ => Vec::new(),
+            },
             platform: self.cfg.platform.clone(),
             owner_nonce: None,
             owner_proof: None,

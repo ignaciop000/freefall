@@ -203,6 +203,9 @@ pub struct SessionCreate {
     /// The bar's earlier tasks, oldest first. Counts as `only_sensitive` does.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub earlier: Vec<EarlierTask>,
+    /// Names of the apps `open` can start here. Counts as `only_sensitive` does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apps: Vec<String>,
     /// macos, windows or linux; absent: the brain assumes its own OS.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,

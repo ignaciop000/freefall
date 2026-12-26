@@ -51,6 +51,9 @@ impl Launcher for WinLauncher {
         let name = name.to_string();
         on_shell_thread(move || open::resolve(&name, &Windows))?
     }
+    fn apps(&self) -> Vec<String> {
+        on_shell_thread(|| open::apps(&Windows)).unwrap_or_default()
+    }
     fn open(&mut self, target: &OpenTarget) -> Result<(), String> {
         let target = target.clone();
         on_shell_thread(move || open_target(&target))?
@@ -443,6 +446,9 @@ mod tests {
     #[test]
     fn looks_names_up_on_this_machine() {
         assert!(on_shell_thread(|| !Windows.entries().is_empty()).unwrap());
+        let at = Instant::now();
+        assert!(!WinLauncher.apps().is_empty());
+        assert!(at.elapsed() < Duration::from_secs(5), "{:?}", at.elapsed());
         assert!(matches!(WinLauncher.resolve("~"), Ok(OpenTarget::Folder { .. })));
         assert!(browser().is_some_and(|b| b.to_lowercase().ends_with(".exe")));
         assert_eq!(WinLauncher.resolve("no such app 4242"), Err(NOT_FOUND.into()));

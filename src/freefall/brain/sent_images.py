@@ -40,6 +40,7 @@ _KNOWN = re.compile(
     r"caddy |nginx |ufw |iptables |reboot\b|shutdown\b|clear\b|printf |export |curl |wget |npm |pip |python\S* |"
     r"install |xcaddy |go |make |cargo |update\b|pgrep |pkill |apt-cache |apt-mark |snmp\w+ |openssl |tar |unzip |diff |"
     r"sort |wc |tr |cut |file |type |which |readlink |hostname|uptime|date|nc |ln |crontab |chroot |pveam |pvesh |"
+    r"arp |route |tracert |ipconfig\b|foreach ?\(|\d+\.\.\d+ ?\||dir\b|"
     r"podman |compose |sleep |true\b|[\w./-]+ (?:version|--version|--help)\b|[A-Z][a-z]+-[A-Z]\w+)"
 )
 _ASSIGNS = re.compile(

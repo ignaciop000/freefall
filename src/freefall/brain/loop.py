@@ -936,6 +936,7 @@ class Brain:
         self.transcript: list[str] = []
         self.hints: list[str] = []
         # Hints that go to the model but stay out of run logs (the user's memory).
+        self.brief_hints: dict[str, str] = {}  # what the record of a task keeps in place of a long hint
         self.private_hints: list[str] = []
         self.timings: list[ActionTiming] = []
         self.extra_images: list[Frame] = []
@@ -3059,6 +3060,7 @@ class Brain:
         )
         kept = {
             **parts,
+            "hints": [self.brief_hints.get(h, h) for h in self.hints],
             "confirmed": [sent_images.masked(c) for c in self.confirmed],
             "feedback": [sent_images.masked(f) for f in self.feedback],
             "notes": [sent_images.masked(n) for n in parts["notes"]],

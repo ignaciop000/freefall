@@ -148,6 +148,10 @@ pub trait Launcher {
     /// Looks the name up and opens nothing. Errors: open_not_found,
     /// open_timeout, or why the name is not clear.
     fn resolve(&self, name: &str) -> Result<OpenTarget, String>;
+    /// Names of the apps `open` can start here, for the planner to choose from.
+    fn apps(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// Open it, or bring it forward when it already runs.
     fn open(&mut self, target: &OpenTarget) -> Result<(), String>;
     /// Private mode: whether `name` means the app this very process runs.

@@ -98,6 +98,7 @@ fn client_payloads_fit_the_spec() {
             drive_consent: None,
             only_sensitive: None,
             earlier: Vec::new(),
+            apps: vec!["Notepad".into()],
             platform: Some("windows".into()),
             owner_nonce: Some("0123456789abcdef".repeat(4)),
             owner_proof: Some("414478ee5e3b3849c5c20943ae231d5df63f434a806eda17eb925f534425b349".into()),

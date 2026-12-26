@@ -39,7 +39,7 @@ pub const CONSENT_ID: &str = "consent";
 /// The id of the question before a task that uses the real mouse and keyboard.
 pub const DRIVE_ID: &str = "drive";
 const DRIVE_QUESTION: &str = "Freefall moves your mouse and types with your keyboard, in any window. You are asked this \
-     once; after that only before sensitive steps. Press Esc twice to stop a task. Moving the mouse while it acts stops it too.";
+     once; after that only before sensitive steps. The names of the apps in your Start menu go to the model with each task. Press Esc twice to stop a task. Moving the mouse while it acts stops it too.";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Reply {

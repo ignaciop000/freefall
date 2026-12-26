@@ -317,6 +317,22 @@ pub fn resolve(name: &str, sys: &dyn System) -> Result<OpenTarget, String> {
     only(running.map(|p| OpenTarget::App { id: None, exe: Some(p) }).collect())
 }
 
+/// As many names, and as long, as session.create takes.
+const APPS: usize = 800;
+const APP_NAME: usize = 80;
+
+/// The apps `open` starts by the name Start shows, each once, sorted.
+pub fn apps(sys: &dyn System) -> Vec<String> {
+    let mut entries = sys.entries();
+    entries.retain(|e| e.is_app() && !e.blocked() && !e.name.trim().is_empty());
+    let mut names: Vec<_> = entries.into_iter().map(|e| e.name.trim().to_string()).collect();
+    names.retain(|n| n.chars().count() <= APP_NAME);
+    names.sort_by_key(|n| n.to_lowercase());
+    names.dedup_by_key(|n| n.to_lowercase());
+    names.truncate(APPS);
+    names
+}
+
 /// The one target all candidates agree on. Two shortcuts to the same program
 /// agree; two programs do not.
 fn only(mut found: Vec<OpenTarget>) -> Result<OpenTarget, String> {
@@ -508,6 +524,26 @@ mod tests {
         for name in ["Updates", "twin"] {
             assert!(resolve(name, &start()).unwrap_err().contains("more than one"), "{name}");
         }
+    }
+
+    #[test]
+    fn the_apps_it_names_are_the_ones_it_opens() {
+        let names = apps(&start());
+        for name in ["Google Chrome", "Calculator", "Блокнот", "Windows PowerShell"] {
+            assert!(names.iter().any(|n| n == name), "{name}: {names:?}");
+        }
+        for name in [
+            "VS Prompt",
+            "Registry Editor",
+            "Run",
+            "Website",
+            "Manual",
+            "Uninstall Suite",
+            "Cleaner",
+        ] {
+            assert!(!names.iter().any(|n| n == name), "{name}: {names:?}");
+        }
+        assert_eq!(names.iter().filter(|n| *n == "Editor").count(), 1);
     }
 
     #[test]

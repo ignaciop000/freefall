@@ -150,6 +150,7 @@
         "confirmations": {"type": "boolean"},
         "only_sensitive": {"type": "boolean", "description": "Whole-screen drive: ask only before sensitive steps, told by the name of what each step lands on (ax.query with at or focus). Counts only with a valid owner_proof and without a target_app."},
         "earlier": {"type": "array", "maxItems": 6, "description": "What the user asked before in the bar and how it ended, oldest first: context for the planner, untrusted. Counts only as only_sensitive does.", "items": {"type": "object", "additionalProperties": false, "required": ["request", "result"], "properties": {"request": {"type": "string", "maxLength": 600}, "result": {"type": "string", "maxLength": 600}}}},
+        "apps": {"type": "array", "maxItems": 800, "description": "Names of the apps `open` can start on this computer, so the planner can pick one made for the task: untrusted, names only. Counts only as only_sensitive does.", "items": {"type": "string", "maxLength": 80}},
         "platform": {"enum": ["macos", "windows", "linux"], "description": "The keyboard the planner writes for: ctrl shortcuts on windows and linux, cmd on macos. Absent: the brain assumes its own OS."},
         "app_notes": {"type": "boolean"},
         "owner_nonce": {"type": "string", "pattern": "^[A-Za-z0-9]{32,128}$", "description": "Fresh per session, from the app that started the brain only."},
