@@ -152,6 +152,26 @@ def next_step(exc: BaseException) -> str | None:
             return "Wait a minute or pick another model."
         if status in BLIP_STATUS:
             return "Try again in a minute or pick another model."
+        # Compatible servers do not agree on capability metadata. Only give
+        # a vision hint for explicit capability rejections, not malformed
+        # image data, generic HTTP 400s, or transient transport failures.
+        if isinstance(e, ProviderError) and status in (None, 400, 422):
+            text = str(e).lower()
+            if any(
+                phrase in text
+                for phrase in (
+                    "does not support images",
+                    "does not support image input",
+                    "does not support vision",
+                    "image input is not supported",
+                    "image inputs are not supported",
+                    "text-only model",
+                )
+            ):
+                return (
+                    "Select a model with image input in Settings > Models "
+                    "(or the provider setting); check that the server supports it."
+                )
         if _network(e):
             return "Check your connection or proxy, then try again."
     return None

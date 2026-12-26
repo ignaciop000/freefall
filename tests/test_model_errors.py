@@ -195,3 +195,42 @@ def test_without_verification_only_for_a_done_claim():
     assert (
         failure_message(claim) == "Task ended without verification: model said done but step_done returned no verdict"
     )
+
+
+@pytest.mark.parametrize(
+    "status, reason, expected_hint",
+    [
+        (400, "This model does not support images", True),
+        (422, "Image input is not supported", True),
+        (200, "This model does not support vision", True),
+        (400, "Invalid image data", False),
+        (400, "Invalid request", False),
+    ],
+)
+def test_compatible_image_rejection_does_not_retry_or_fallback(monkeypatch, status, reason, expected_hint):
+    requests = []
+
+    def reply(request):
+        requests.append(request)
+        error = {"error": {"message": reason}}
+        if status == 200:
+            return httpx.Response(200, content=f"data: {json.dumps(error)}\n\n".encode())
+        return httpx.Response(status, json=error)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+            monkeypatch.setattr(_http, "client", lambda base_url: client)
+            brain, *_ = test_brain.make("", max_turns=6)
+            brain.provider = get_provider("lmstudio:test")
+            return await brain.run("Read the report title")
+
+    result = asyncio.run(run())
+    (request,) = requests
+    assert request.url.host == "localhost"
+    assert json.loads(request.content)["model"] == "test"
+    assert b"data:image/" in request.content
+    assert result.status == "error" and result.commands == 0
+    assert result.failed_model == "lmstudio:test"
+    message = failure_message(result)
+    assert reason in message
+    assert ("Select a model with image input" in message) == expected_hint
