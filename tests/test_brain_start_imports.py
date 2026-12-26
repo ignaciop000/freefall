@@ -161,3 +161,24 @@ def test_speech_helpers_moved_out_of_stt_are_the_same_objects_there():
     assert stt.normalize_language is languages.normalize_language
     assert stt.language_name is languages.language_name
     assert stt.LANGUAGES is languages.LANGUAGES
+
+
+def test_stuck_failure_message_loads_task_path_on_first_use_without_echoing_text():
+    got = fresh(
+        "import json\n"
+        "from types import SimpleNamespace\n"
+        "from freefall.server import session\n"
+        "assert 'REFUSED_STUCK' not in vars(session)\n"
+        "assert not session._task_path_loaded\n"
+        "assert session.failure_message(SimpleNamespace(status='error', error='normal')) == 'Task failed: normal'\n"
+        "assert 'REFUSED_STUCK' not in vars(session)\n"
+        "assert not session._task_path_loaded\n"
+        "generic = session.failure_message(SimpleNamespace(status='stuck', error='repeat PRIVATE-TEXT'))\n"
+        "assert session._task_path_loaded\n"
+        "refused = session.failure_message(\n"
+        "    SimpleNamespace(status='stuck', error='every line was refused PRIVATE-TEXT'))\n"
+        "print(json.dumps([generic, refused]))\n"
+    )
+    assert got[0] == "Stopped: the same actions kept repeating without progress"
+    assert got[1].startswith("Stopped: every planned line was refused for several turns, so nothing ran")
+    assert all("PRIVATE-TEXT" not in message for message in got)
