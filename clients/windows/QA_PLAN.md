@@ -28,6 +28,14 @@ cargo test --locked --manifest-path clients/Cargo.toml -p freefall-protocol --te
 cargo test --locked --manifest-path clients/Cargo.toml -p freefall-windows
 ```
 
+For a POSIX runner that cannot create `AF_UNIX` sockets, opt in to the existing Windows-style test transport:
+
+```bash
+FREEFALL_TEST_TCP=1 python -m pytest -p no:cacheprovider tests/test_windows_bar.py tests/test_bar_console.py tests/test_bar_follow_up.py tests/test_only_sensitive.py tests/test_unacknowledged_never_resends.py tests/test_protocol_spec.py
+```
+
+This is strictly a test-fixture option. It binds only an ephemeral port on `127.0.0.1`, disables client proxies in that fixture, leaves default POSIX Unix-socket coverage intact, and changes neither the installed brain nor the Windows client. Report this as a TCP fixture run, not as Unix-socket or native Windows desktop validation.
+
 The existing `windows-latest` CI job enables `FREEFALL_WINDOWS_E2E=1` to run its interactive fixture checks. Inspect the workflow and follow its dedicated fixture setup before running those checks in a disposable interactive session. A test skip or an unavailable toolchain is **not** a pass.
 
 ## Proposed 24-case manual/automated acceptance matrix
@@ -76,3 +84,10 @@ The existing `windows-latest` CI job enables `FREEFALL_WINDOWS_E2E=1` to run its
 4. Improve voice/text interaction and feedback, guided by measured latency and reliability rather than assuming streaming alone fixes performance.
 
 Keep a dated result per commit. If a test environment is unavailable, mark the corresponding cases **unverified**, not complete.
+
+## Baseline record — 2026-12-26
+
+- Source: `38658de3f0750ab62c42eb3c4ec0830b6ddfae0c` (`dot/windows-stability`) in an isolated Debian 13 x86_64 checkout, Python 3.12.16, dependencies from `uv venv --python 3.12 .venv` and `uv pip install --python .venv/bin/python -e '.[dev]'` (41 pinned packages). No model API calls or desktop driving were requested.
+- Default six-suite command above (Linux using Unix sockets, `-ra`): **319 passed, 12 failed, 1 skipped** in 13.60 s. All 12 failures were `PermissionError: [Errno 1] Operation not permitted` while creating `AF_UNIX` test sockets in `tests/test_bar_console.py`. A minimal isolated check reproduced the socket restriction while IPv4 loopback TCP bind/listen succeeded; the failed cases are blocked by this runner, not demonstrated product defects.
+- Same six suites with the explicit `FREEFALL_TEST_TCP=1` fixture option introduced alongside this record (`-ra --tb=short`): **331 passed, 1 skipped** in 92.92 s (exit 0). The skipped test in `test_windows_bar.py` needs the .NET Framework C# compiler. All 12 previously blocked console tests executed and passed with TCP. Timing is test runtime, not client or model latency.
+- Unverified: native Windows WPF build, Rust suites (Cargo unavailable), Unix-socket integration on a permitted host, real Windows interactive E2E, and every real-model or acceptance-matrix scenario not explicitly exercised. This is a Python fixture baseline only; it is not a release gate pass.

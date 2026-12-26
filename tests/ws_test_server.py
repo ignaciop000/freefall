@@ -3,10 +3,14 @@
 POSIX tests use real unix sockets under /tmp (short paths, as before).
 Windows has no asyncio unix-server support, so there the tests bind an
 ephemeral 127.0.0.1 TCP port instead, keeping the requested ws:// path.
+FREEFALL_TEST_TCP=1 explicitly exercises that same transport on POSIX. This is
+useful in test environments without AF_UNIX; it never changes the brain's
+production transport or the default POSIX test behavior.
 """
 
 from __future__ import annotations
 
+import os
 import sys
 from contextlib import asynccontextmanager
 from tempfile import TemporaryDirectory
@@ -24,7 +28,7 @@ def socket_dir() -> TemporaryDirectory:
 @asynccontextmanager
 async def ws_endpoint(handler, path):
     """Serve `handler` and yield a connect(uri) factory."""
-    if sys.platform != "win32":
+    if sys.platform != "win32" and os.environ.get("FREEFALL_TEST_TCP") != "1":
         async with unix_serve(handler, str(path)):
             yield lambda uri: unix_connect(str(path), uri=uri)
         return
