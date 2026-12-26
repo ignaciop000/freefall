@@ -102,20 +102,33 @@ class Bridge:
                 async with deadline:
                     writer.write(json.dumps(request).encode() + b"\n")
                     await writer.drain()
-                    response = json.loads(await reader.readline())
+                    line = await reader.readline()
             except TimeoutError as exc:
                 if deadline.expired():
                     raise TimeoutError("Brain control query timed out") from exc
                 raise
             finally:
                 writer.close()
-            if token is not None and response.get("error") == "unauthorized":
-                response = {}  # endpoint file from an older run: use the local session
-            if "error" in response:
-                raise ValueError(response["error"])
+            # Once a request was sent, an incomplete or unrecognized reply is
+            # not evidence that it did not run. Never replay it in a local
+            # session. Only explicit offline or stale-token replies permit
+            # the same fallback as a missing control endpoint.
+            uncertain = "Invalid brain control reply: outcome is unknown; check what happened before retrying"
+            try:
+                response = json.loads(line)
+            except (ValueError, RecursionError) as exc:
+                raise ValueError(uncertain) from exc
+            if not line.endswith(b"\n") or not isinstance(response, dict) or len(response) != 1:
+                raise ValueError(uncertain)
             if "value" in response:
                 await self.close()
                 return response["value"]
+            if isinstance(response.get("error"), str):
+                if token is None or response["error"] != "unauthorized":
+                    raise ValueError(response["error"])
+                # Endpoint file from an older run: use the local session.
+            elif response.get("offline") is not True:
+                raise ValueError(uncertain)
         if not self.local:
             self.local = Session(load_config())
         return await self.local.call(op, **args)
