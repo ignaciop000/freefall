@@ -49,6 +49,13 @@ def _scrub_url_credentials(match: re.Match[str]) -> str:
 
 
 _PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    # An explicit Authorization header is a credential field, even when a
+    # gateway echoes a short or malformed token. Scrub it before the broad
+    # Bearer/Basic token-shape matcher can leave a non-matching suffix.
+    (
+        re.compile(r"""(\bauthorization["']?\s*[:=]\s*["']?(?:Bearer|Basic)\s+)[^\s"',;&}]+""", re.I),
+        r"\1" + MARK,
+    ),
     # Authorization: Bearer <token>, Basic <token>
     (re.compile(r"\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=\-]{6,}", re.I), r"\1 " + MARK),
     # Authorization: <scheme> <token> — scrub the token, keep the scheme word, so
