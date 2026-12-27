@@ -70,8 +70,11 @@ def good() -> dict:
         "InstallExecuteSequence": [
             {"Action": action, "Sequence": str(seq)}
             for action, seq in (
-                ("InstallValidate", 1400), ("InstallInitialize", 1500),
-                ("RemoveExistingProducts", 1501), ("ProcessComponents", 1600),
+                ("FindRelatedProducts", 25),
+                ("InstallValidate", 1400),
+                ("InstallInitialize", 1500),
+                ("RemoveExistingProducts", 1501),
+                ("ProcessComponents", 1600),
                 ("InstallFinalize", 6600),
             )
         ],
@@ -83,7 +86,30 @@ def good() -> dict:
                 "Target": "Freefall is installed in [INSTALLFOLDER]. Start it from the Start menu: Freefall.",
             }
         ],
-        "Property": [{"Property": "UpgradeCode", "Value": "{8CE23E8A-4ACA-422D-93C7-FC73103F1D20}"}],
+        "Property": [
+            {"Property": "UpgradeCode", "Value": check_msi.UPGRADE_CODE},
+            {"Property": "SecureCustomProperties", "Value": "WIX_DOWNGRADE_DETECTED;WIX_UPGRADE_DETECTED"},
+        ],
+        "Upgrade": [
+            {
+                "UpgradeCode": check_msi.UPGRADE_CODE,
+                "VersionMin": "",
+                "VersionMax": "0.3.0",
+                "Language": "1033",
+                "Attributes": "1",
+                "Remove": "",
+                "ActionProperty": "WIX_UPGRADE_DETECTED",
+            },
+            {
+                "UpgradeCode": check_msi.UPGRADE_CODE,
+                "VersionMin": "0.3.0",
+                "VersionMax": "",
+                "Language": "1033",
+                "Attributes": "2",
+                "Remove": "",
+                "ActionProperty": "WIX_DOWNGRADE_DETECTED",
+            },
+        ],
     }
 
 
@@ -194,6 +220,35 @@ def test_check_does_not_confuse_a_property_source_with_a_setter():
     # a type 51 setter. This check does not evaluate arbitrary executable code.
     t["CustomAction"].append({"Action": "ReadOnly", "Type": "50", "Source": "DISABLEROLLBACK", "Target": ""})
     assert check_msi.problems(t) == []
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda t: t.pop("Upgrade"),
+        lambda t: t["Upgrade"][0].update(Attributes="3"),
+        lambda t: t["Upgrade"][0].update(Attributes="5"),
+        lambda t: t["Upgrade"][0].update(Attributes="garbage"),
+        lambda t: t["Upgrade"][0].update(UpgradeCode="{00000000-0000-0000-0000-000000000000}"),
+        lambda t: t["Upgrade"][0].update(Remove="OnlySomeFeatures"),
+        lambda t: t["Upgrade"][0].update(ActionProperty="privateProperty"),
+        lambda t: t["Property"][1].update(Value="WIX_DOWNGRADE_DETECTED"),
+    ],
+)
+def test_upgrade_requires_a_secure_removing_row(change):
+    t = good()
+    change(t)
+    assert any("Upgrade table" in p for p in check_msi.problems(t))
+
+
+@pytest.mark.parametrize("sequence", [None, "0", "1501", "6601", "bad"])
+def test_find_related_products_must_precede_removal(sequence):
+    t = good()
+    if sequence is None:
+        t["InstallExecuteSequence"].pop(0)
+    else:
+        t["InstallExecuteSequence"][0]["Sequence"] = sequence
+    assert any("FindRelatedProducts" in p for p in check_msi.problems(t))
 
 
 def test_upgrade_source_explicitly_selects_transactional_early_schedule():

@@ -16,7 +16,8 @@ what the sources say. It fails unless the package has:
   - the Start menu entry "Freefall" running freefall.cmd;
   - bin\\ added to PATH;
   - the setup pages (license, progress, a last page naming the folder);
-  - the upgrade code of every earlier release, so it upgrades in place;
+  - the upgrade code of earlier releases and an Upgrade table that identifies
+    previous products for removal;
   - removal of the old product inside the transaction, before processing new
     components, so a failed upgrade can roll back to the previous version;
   - no package-authored property, standard action or property-setting custom
@@ -64,6 +65,7 @@ TABLES = (
     "InstallExecuteSequence",
     "CustomAction",
     "Property",
+    "Upgrade",
 )
 VC_RUNTIME = re.compile(r"^(vcruntime\d+(_\d+)?|msvcp\d+(_\w+)?|vccorlib\d+|concrt\d+)\.dll$", re.IGNORECASE)
 
@@ -240,6 +242,37 @@ def problems(tables: dict[str, Table]) -> list[str]:
     props = {p["Property"]: p["Value"] for p in tables.get("Property", [])}
     if props.get("UpgradeCode", "").upper() != UPGRADE_CODE:
         out.append(f"UpgradeCode is {props.get('UpgradeCode')!r}, expected {UPGRADE_CODE}: it would not upgrade 0.2.0")
+    # UpgradeCode alone does not detect or remove previous products. WiX's
+    # MajorUpgrade must author a removing row, with a secure public property
+    # carrying related product codes across the UI/execute boundary. A
+    # detect-only downgrade-blocking row is not a substitute. Remove must
+    # be empty (all features), and a failure removing the old product must
+    # not be ignored. This checks row shape, not version/language coverage.
+    secure = props.get("SecureCustomProperties", "").split(";")
+    removing = False
+    for row in tables.get("Upgrade", []):
+        if row.get("UpgradeCode", "").upper() != UPGRADE_CODE:
+            continue
+        try:
+            attributes = int(row.get("Attributes", ""))
+        except (TypeError, ValueError):
+            out.append("Upgrade table: malformed Attributes for the Freefall UpgradeCode")
+            continue
+        if attributes & 0x2:  # msidbUpgradeAttributesOnlyDetect
+            continue
+        if attributes & 0x4:  # msidbUpgradeAttributesIgnoreRemoveFailure
+            out.append("Upgrade table: previous product removal failure must not be ignored")
+            continue
+        prop = row.get("ActionProperty", "")
+        if (
+            attributes >= 0
+            and not row.get("Remove")
+            and re.fullmatch(r"[A-Z_][A-Z0-9_.]*", prop)
+            and prop in secure
+        ):
+            removing = True
+    if not removing:
+        out.append("Upgrade table: no full removing row with a secure public ActionProperty for the Freefall UpgradeCode")
     # MajorUpgrade's default schedules removal before InstallInitialize.
     # An early removal within the transaction is rollback-capable, without
     # requiring the component reference-count rules of a late removal.
@@ -257,6 +290,15 @@ def problems(tables: dict[str, Table]) -> list[str]:
         transactional = False
     if not transactional:
         out.append("InstallExecuteSequence: previous version removal is not early within the rollback transaction")
+    # FindRelatedProducts must also be in the execute sequence for silent
+    # installations (the UI sequence may not run).
+    try:
+        matches = [row for row in sequence if row.get("Action") == "FindRelatedProducts"]
+        detected = len(matches) == 1 and 0 < int(matches[0].get("Sequence", "")) < ordered[1]
+    except (IndexError, TypeError, ValueError):
+        detected = False
+    if not detected:
+        out.append("InstallExecuteSequence: FindRelatedProducts must precede RemoveExistingProducts")
     # Correct sequencing alone is insufficient: these authored settings can
     # turn rollback off. This package never needs to set DISABLEROLLBACK or
     # schedule DisableRollback, so reject them without guessing conditions or
