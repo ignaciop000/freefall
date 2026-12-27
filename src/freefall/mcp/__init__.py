@@ -56,6 +56,20 @@ class Decision(BaseModel):
 QUERY_TIMEOUT = 10.0
 
 
+def _unique_object(pairs):
+    """Ambiguous duplicate JSON keys cannot prove a request was not executed."""
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate control reply key")
+        result[key] = value
+    return result
+
+
+def _invalid_constant(value):
+    raise ValueError("Non-JSON control reply constant")
+
+
 class Bridge:
     def __init__(self):
         self.local = None
@@ -115,7 +129,7 @@ class Bridge:
             # the same fallback as a missing control endpoint.
             uncertain = "Invalid brain control reply: outcome is unknown; check what happened before retrying"
             try:
-                response = json.loads(line)
+                response = json.loads(line, object_pairs_hook=_unique_object, parse_constant=_invalid_constant)
             except (ValueError, RecursionError) as exc:
                 raise ValueError(uncertain) from exc
             if not line.endswith(b"\n") or not isinstance(response, dict) or len(response) != 1:
