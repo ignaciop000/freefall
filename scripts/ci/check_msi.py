@@ -18,7 +18,9 @@ what the sources say. It fails unless the package has:
   - the setup pages (license, progress, a last page naming the folder);
   - the upgrade code of every earlier release, so it upgrades in place;
   - removal of the old product inside the transaction, before processing new
-    components, so a failed upgrade can roll back to the previous version.
+    components, so a failed upgrade can roll back to the previous version;
+  - no package-authored property, standard action or property-setting custom
+    action that disables rollback.
 On Windows it reads the MSI through msi.dll; elsewhere through msiinfo
 (msitools).
 
@@ -255,6 +257,26 @@ def problems(tables: dict[str, Table]) -> list[str]:
         transactional = False
     if not transactional:
         out.append("InstallExecuteSequence: previous version removal is not early within the rollback transaction")
+    # Correct sequencing alone is insufficient: these authored settings can
+    # turn rollback off. This package never needs to set DISABLEROLLBACK or
+    # schedule DisableRollback, so reject them without guessing conditions or
+    # formatted property values. Machine policy/command-line overrides and
+    # arbitrary custom-action code are outside this static package check.
+    if "DISABLEROLLBACK" in props:
+        out.append("Property table: DISABLEROLLBACK must not be authored for rollback-safe upgrades")
+    for table in ("InstallUISequence", "InstallExecuteSequence"):
+        if any(row.get("Action") == "DisableRollback" for row in tables.get(table, [])):
+            out.append(f"{table}: DisableRollback must not be scheduled for rollback-safe upgrades")
+    for action in tables.get("CustomAction", []):
+        if action.get("Source") != "DISABLEROLLBACK":
+            continue
+        try:
+            # Type 51 sets the property named in Source; high bits are options.
+            sets_property = (int(action.get("Type", "")) & 0x3F) == 51
+        except (TypeError, ValueError):
+            sets_property = True  # malformed type: cannot rule out a setter
+        if sets_property:
+            out.append("CustomAction table: DISABLEROLLBACK must not be set for rollback-safe upgrades")
     return out
 
 

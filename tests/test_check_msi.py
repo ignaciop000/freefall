@@ -156,6 +156,46 @@ def test_upgrade_sequence_requires_all_actions(action):
     assert any("rollback" in p for p in check_msi.problems(t))
 
 
+@pytest.mark.parametrize("value", ["1", "[SOME_PROPERTY]"])
+def test_upgrade_rejects_an_authored_disable_rollback_property(value):
+    t = good()
+    t["Property"].append({"Property": "DISABLEROLLBACK", "Value": value})
+    assert any("DISABLEROLLBACK" in p for p in check_msi.problems(t))
+
+
+@pytest.mark.parametrize("table", ["InstallExecuteSequence", "InstallUISequence"])
+def test_upgrade_rejects_a_disable_rollback_action(table):
+    t = good()
+    t[table].append({"Action": "DisableRollback", "Sequence": "1499", "Condition": "NOT Installed"})
+    assert any("DisableRollback" in p and table in p for p in check_msi.problems(t))
+
+
+@pytest.mark.parametrize("action_type", ["51", "307"])
+def test_upgrade_rejects_a_rollback_disabling_property_custom_action(action_type):
+    t = good()
+    t["CustomAction"].append(
+        {"Action": "SetRollback", "Type": action_type, "Source": "DISABLEROLLBACK", "Target": "[FLAG]"}
+    )
+    assert any("DISABLEROLLBACK" in p and "CustomAction" in p for p in check_msi.problems(t))
+
+
+def test_table_check_exits_nonzero_for_rollback_disable(monkeypatch, capsys):
+    t = good()
+    t["Property"].append({"Property": "DISABLEROLLBACK", "Value": "1"})
+    monkeypatch.setattr(check_msi, "read_tables", lambda _: t)
+    assert check_msi.main(["check_msi.py", "tables", "synthetic.msi"]) == 1
+    captured = capsys.readouterr()
+    assert "DISABLEROLLBACK" in captured.err and "complete" not in captured.out
+
+
+def test_check_does_not_confuse_a_property_source_with_a_setter():
+    t = good()
+    # A type 50 action reads an executable path from a property; it is not
+    # a type 51 setter. This check does not evaluate arbitrary executable code.
+    t["CustomAction"].append({"Action": "ReadOnly", "Type": "50", "Source": "DISABLEROLLBACK", "Target": ""})
+    assert check_msi.problems(t) == []
+
+
 def test_upgrade_source_explicitly_selects_transactional_early_schedule():
     import xml.etree.ElementTree as ET
     path = ROOT / "clients/windows/packaging/Freefall.wxs"
