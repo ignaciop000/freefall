@@ -54,6 +54,10 @@ def test_windows_reply_and_unbounded_task_submission(monkeypatch, op):
         b'{}\n', b'{"offline": false}\n', b'{"offline": true, "value": "ok"}\n',
         b'{"unknown": true}\n', b'[]\n', b'null\n', b'not json\n', b'', b'\xff\n',
         b'{"offline": true}', b'{"error": null}\n', b'{"value": 1, "error": "oops"}\n',
+        b'{"offline": false, "offline": true}\n',
+        b'{"error": "not authorized", "error": "unauthorized"}\n',
+        b'{"value": 1, "value": 2}\n', b'{"value": NaN}\n',
+        b'{"value": {"task_id": 1, "task_id": 2}}\n',
     ],
 )
 @pytest.mark.parametrize("platform", ["win32", "linux"])
