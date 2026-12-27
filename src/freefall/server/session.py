@@ -1969,7 +1969,16 @@ class Session:
                 lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
                 await self.publish_tasks()
                 await b.raw(lines, untasked=False)
-                failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
+                # A skipped line still has a timing, but it was never sent.
+                # Stop/takeover must not turn an instant command into a done task.
+                failed = [
+                    m
+                    for m in b.timings
+                    if m.extra.get("error")
+                    or m.extra.get("verdict") == "deny"
+                    or m.extra.get("skipped")
+                    or m.extra.get("repeat_skipped")
+                ]
                 ran = not failed and len(b.timings) >= len(lines)
                 # A scroll the client accepted can still move nothing (the
                 # point is over a part that does not scroll, or the app
@@ -1990,7 +1999,11 @@ class Session:
                     failed[0].extra.get("error")
                     if failed and failed[0].extra.get("error")
                     else (
-                        "guide_mode"
+                        "stopped before the command was sent"
+                        if failed and failed[0].extra.get("skipped") == "interrupted"
+                        else "the command was skipped before it ran"
+                        if failed and (failed[0].extra.get("skipped") or failed[0].extra.get("repeat_skipped"))
+                        else "guide_mode"
                         if failed and b.cfg.guide
                         else "blocked by the safety gate"
                         if failed

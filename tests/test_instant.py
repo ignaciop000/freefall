@@ -1,8 +1,9 @@
 """Instant commands: matched before any model call, run through the safety
-gate and the session's mode. No TCP, no model, no key, no real input."""
+gate and the session's mode. Only an isolated test transport, no model, no key, no real input."""
 
 import asyncio
 import json
+import os
 import socket
 import statistics
 import sys
@@ -258,9 +259,10 @@ async def until(ws, kind, **fields):
 class NoNetwork:
     """Fails and counts any attempt to reach the network (unix sockets pass).
 
-    On Windows only, a connection to a socket this process listens on passes
-    too: it never leaves the process, asyncio builds its self-pipe that way
-    there, and the test server listens on loopback TCP (ws_test_server).
+    On Windows or with the explicit FREEFALL_TEST_TCP fixture opt-in, a
+    connection to a loopback socket this process listens on passes too: it
+    never leaves the process, and the test server uses loopback TCP
+    (ws_test_server). On Windows asyncio also builds its self-pipe that way.
     The Windows proactor connects with ConnectEx, not socket.connect, so there
     an asyncio connection to an IP literal is not seen by this guard."""
 
@@ -274,7 +276,7 @@ class NoNetwork:
 
         def listen(sock, *args):
             result = real_listen(sock, *args)
-            if sock.family in (socket.AF_INET, socket.AF_INET6):
+            if sock.family in (socket.AF_INET, socket.AF_INET6) and sock.getsockname()[0] in ("127.0.0.1", "::1"):
                 listening.add(sock.getsockname()[:2])
             return result
 
@@ -301,7 +303,7 @@ class NoNetwork:
             me.calls.append(("model", args[:1]))
             raise AssertionError("a model was built")
 
-        if sys.platform == "win32":
+        if sys.platform == "win32" or os.environ.get("FREEFALL_TEST_TCP") == "1":
             monkeypatch.setattr(socket.socket, "listen", listen)
         monkeypatch.setattr(socket.socket, "connect", connect)
         monkeypatch.setattr(socket.socket, "connect_ex", connect_ex)
@@ -351,15 +353,20 @@ async def ack(ws, c, ok=True, error=None):
 
 
 @pytest.mark.parametrize("platform", ["win32", "darwin"])
-def test_no_network_passes_only_this_process_listeners_and_only_on_windows(monkeypatch, platform):
+@pytest.mark.parametrize("tcp_fixture", [False, True])
+def test_no_network_passes_only_this_process_loopback_listeners(monkeypatch, platform, tcp_fixture):
     monkeypatch.setattr(sys, "platform", platform)
+    if tcp_fixture:
+        monkeypatch.setenv("FREEFALL_TEST_TCP", "1")
+    else:
+        monkeypatch.delenv("FREEFALL_TEST_TCP", raising=False)
     net = NoNetwork(monkeypatch)
     with socket.socket() as server:
         server.bind(("127.0.0.1", 0))
         server.listen()
         own = server.getsockname()
         blocked = [("127.0.0.1", 9), ("127.0.0.2", own[1])]  # a local model server; same port, other host
-        if platform == "win32":
+        if platform == "win32" or tcp_fixture:
             with socket.socket() as inside:
                 inside.connect(own)
         else:
@@ -649,3 +656,64 @@ def test_open_not_found_says_what_to_say_instead_and_still_calls_no_planner(
 
     asyncio.run(run())
     assert net.calls == []
+
+
+@pytest.mark.parametrize("how", ["stop", "interrupt"])
+@pytest.mark.parametrize("mode", ["background", "drive"])
+def test_an_instant_command_skipped_before_post_is_not_done(monkeypatch, how, mode):
+    """A Stop/takeover can land while the gate evaluates a one-line intent."""
+    from unittest.mock import AsyncMock
+
+    from freefall.server.session import Session
+    from freefall.types import Frame
+
+    async def run():
+        s = Session(Config(provider="fake", decider="fake"), ws=object())
+        s.emit = AsyncMock()
+        s.mode, s.modes, s.consent = mode, {"dry-run", "background", "drive"}, True
+        s.ring.push(Frame(b"\xff\xd8jpeg", 64, 48, s.clock.now()))
+        s.capabilities.add("task.outcome")
+        built, posted = [], []
+        real_brain = s.brain
+
+        def brain(*args, **kwargs):
+            b = real_brain(*args, **kwargs)
+            built.append(b)
+            assess = b.gate.assess
+
+            async def interrupted(*args, **kwargs):
+                verdict = await assess(*args, **kwargs)
+                if how == "stop":
+                    b.killswitch.trigger("Stop")
+                else:
+                    b.interrupted.set()
+                return verdict
+
+            b.gate.assess = interrupted
+            return b
+
+        async def request(key, kind, timeout, **data):
+            if kind == "computer.commands":
+                posted.extend(data["cmds"])
+                return {"ok": True}
+            return None
+
+        monkeypatch.setattr(s, "brain", brain)
+        monkeypatch.setattr(s, "request", request)
+        try:
+            intent = instant.match("next tab")
+            t = s.start_instant("next tab", intent, user=True)
+            await asyncio.wait_for(s.job, 1)
+            assert not posted and not s.acted
+            assert built[0].timings[0].extra["skipped"] == "interrupted"
+            task = s.tasks.get(t["task_id"])
+            assert s.describe(task)["state"] == "stopped"
+            assert s.describe_mcp(task)["outcome"] == "stopped"
+            final = [c.kwargs for c in s.emit.await_args_list if c.args == ("task.updated",)][-1]
+            assert final["state"] == "stopped" and final["outcome"] == "stopped"
+            errors = [c.kwargs for c in s.emit.await_args_list if c.args == ("error",)]
+            assert errors[-1]["code"] == "instant" and "stopped before the command was sent" in errors[-1]["message"]
+        finally:
+            await s.close()
+
+    asyncio.run(run())
