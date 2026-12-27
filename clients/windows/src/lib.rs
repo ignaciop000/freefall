@@ -128,7 +128,7 @@ fn main_ui(mut a: Args) -> i32 {
         run_real(&a, output, Some(&ui))
     };
     if ui.stopped() || by_esc {
-        ui.end(false, "Stopped.");
+        ui.end_stopped();
         return 0;
     }
     match &result {

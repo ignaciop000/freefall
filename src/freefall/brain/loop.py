@@ -756,6 +756,7 @@ class RunResult:
     # status "stuck": why the repeat guard stopped, in plain words for the
     # user (no typed text), when it has more to say than "the same actions".
     stuck_reason: str = ""
+    needs_input: bool = False  # explicit planner marker in a successful terminal turn
 
 
 class Printer:
@@ -1012,6 +1013,7 @@ class Brain:
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
         self._turn_verbs: set[str] = set()
+        self._turn_needs_input = False
         self.draw_budget = draw.DrawBudget()
         # Repeated-step guard: the action lines of this turn and of the last
         # turn that acted, and how many turns in a row repeated them.
@@ -2178,6 +2180,7 @@ class Brain:
         if cmd.verb == "task":
             self._task_cmd(cmd)
         elif cmd.verb == "say":
+            self._turn_needs_input = False  # a new say replaces any prior marker, even if refused
             self.print(f'say: "{cmd.args["text"]}"')
             self.said.append(cmd.args["text"])
             self._spoke = True
@@ -2372,6 +2375,8 @@ class Brain:
                 self._seq_at_mutation = seq0
                 self._last_posted_client_t = res.posted_client_t
         if res.error is None:
+            if cmd.verb == "say":
+                self._turn_needs_input = cmd.args.get("needs_input") is True
             if cmd.verb in MUTATING:
                 self._ran_action = True
             elif cmd.verb in draw.ALL_DRAW_VERBS:
@@ -4416,6 +4421,7 @@ class Brain:
             self._turn_strokes = self._stroke_points = 0
             self._stroke_capped = False
             self._turn_verbs = set()
+            self._turn_needs_input = False
             self._acted, self._turn_actions, self._repeat_blocked = self._turn_actions, [], []
             self._reopened = False
             self._turn_typed = self._turn_submits = False
@@ -4613,6 +4619,7 @@ class Brain:
                 # turn would only ask again on the same screen; the user
                 # answers with a new request.
                 result.status, result.summary = "asked", self.said[-1]
+                result.needs_input = self._turn_needs_input and self._turn_verbs <= {"say", "note"}
                 self._log("asked", turn=turn, said=self.said[-1])
                 break
             if self._done_summary is not None and self._draw_only_done():

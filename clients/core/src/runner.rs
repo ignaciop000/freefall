@@ -359,6 +359,14 @@ pub fn run_with_ui(
         output(NO_SCREEN_SENT.into());
         return Ok(());
     };
+    // Older brains inferred pending questions from punctuation. Never start a
+    // task with history on such a brain; a strict older parser may refuse the
+    // handshake itself. No frame or task has been sent at this point.
+    if !c.cfg.earlier.is_empty() && created.task_outcome != Some(true) {
+        return Err(
+            "This brain cannot safely use bar history. Update the brain, or start over without history.".into(),
+        );
+    }
     // The brain has no key for its model: say how to fix it first, before the
     // consent question and the first capture (public #2555), instead of only
     // after both. The run goes on: instant commands ("scroll down", "type
@@ -480,6 +488,7 @@ fn wait_for_task<T: Transport>(
 ) -> Result<(), String> {
     let mut last_frame = Duration::ZERO;
     let mut budget = budget;
+    let mut ui_task = None;
     loop {
         let began = elapsed();
         let paused = c.question().is_some();
@@ -499,11 +508,24 @@ fn wait_for_task<T: Transport>(
             return Ok(()); // Esc twice while a batch ran
         }
         match event {
-            Some(BrainEvent::TaskUpdated(t)) => match t.state.as_str() {
-                "done" => return Ok(()),
-                "stopped" => return Err("task stopped".into()),
-                _ => {}
-            },
+            Some(BrainEvent::TaskUpdated(t)) => {
+                // A bar run is for one user task, not every task the model
+                // adds. Keep the legacy origin-less event behavior until
+                // a user task is identified. An unrelated terminal event
+                // must never end the bar's current request.
+                if ui.is_some() && t.state == "active" && t.origin.as_deref() == Some("user") {
+                    ui_task.get_or_insert_with(|| t.task_id.clone());
+                }
+                if (ui.is_none() || t.origin.as_deref() != Some("model"))
+                    && ui_task.as_ref().is_none_or(|id| id == &t.task_id)
+                {
+                    match t.state.as_str() {
+                        "done" => return Ok(()),
+                        "stopped" => return Err("task stopped".into()),
+                        _ => {}
+                    }
+                }
+            }
             // The brain refused the request before any task existed: no task
             // will ever end, so stop now with its words instead of waiting
             // out --seconds and saying "timed out".
@@ -1174,6 +1196,45 @@ mod tests {
         check(&["stopped"], 2, Err("task stopped".into()), 1);
         check(&["active"], 1, Err(TASK_TIMEOUT.into()), 1);
         check(&["active", "done"], 2, Ok(()), 2);
+    }
+
+    #[test]
+    fn ui_waits_for_the_current_user_task_not_another_terminal_event() {
+        use crate::protocol::{encode, ev};
+        use crate::transport::mem_pair;
+        use serde_json::json;
+
+        for (other, current, expected) in [
+            ("done", "stopped", Err("task stopped".to_string())),
+            ("stopped", "done", Ok(())),
+        ] {
+            let (transport, mut brain) = mem_pair();
+            let mut c = Client::new(ClientConfig::new("test"), transport, fakes::backends(None).0);
+            let created = json!({"session": "s_1", "brain": "test", "task_outcome": true});
+            brain
+                .send_text(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &created))
+                .unwrap();
+            c.start(Duration::from_secs(1)).unwrap();
+            let (_send, receive) = std::sync::mpsc::channel();
+            let ui = Ui::new(Box::new(Vec::<u8>::new()), receive);
+            for (i, task) in [
+                json!({"task_id": 1, "state": "active", "title": "current", "origin": "user"}),
+                json!({"task_id": 2, "state": other, "title": "other", "origin": "model"}),
+                json!({"task_id": 1, "state": current, "title": "current", "origin": "user"}),
+            ]
+            .iter()
+            .enumerate()
+            {
+                brain
+                    .send_text(encode(ev::TASK_UPDATED, Some("s_1"), 1.0, i as u64 + 2, task))
+                    .unwrap();
+            }
+            let start = Instant::now();
+            assert_eq!(
+                wait_for_task(&mut c, Duration::from_secs(1), || start.elapsed(), Some(&ui)),
+                expected
+            );
+        }
     }
 
     #[test]

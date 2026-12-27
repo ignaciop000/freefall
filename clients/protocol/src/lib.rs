@@ -223,6 +223,8 @@ pub struct SessionCreate {
 pub struct EarlierTask {
     pub request: String,
     pub result: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<TaskOutcome>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -352,12 +354,23 @@ pub struct AxResult {
     pub frame: Option<[u32; 2]>,
 }
 
+/// A terminal task result, not inferred from the text of its notes.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskOutcome {
+    Completed,
+    NeedsInput,
+    Stopped,
+}
+
 // ------------------------------------------------------------------ brain -> client
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct SessionCreated {
     pub session: String,
     pub brain: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_outcome: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub missing_key_env: Option<String>,
     #[serde(default)]
@@ -470,6 +483,10 @@ pub struct TaskUpdated {
     pub task_id: Value,
     pub state: String,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<TaskOutcome>,
 }
 
 /// `computer.safety.finished`, as far as a client shows it: why a step was
@@ -543,6 +560,40 @@ pub fn encode(kind: &str, session: Option<&str>, ts: f64, id: u64, data: &impl S
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn explicit_outcome_is_optional_and_strict() {
+        let legacy: EarlierTask = serde_json::from_value(serde_json::json!({"request":"x","result":"?"})).unwrap();
+        assert_eq!(legacy.outcome, None);
+        assert_eq!(
+            serde_json::to_value(legacy).unwrap(),
+            serde_json::json!({"request":"x","result":"?"})
+        );
+        let row: EarlierTask = serde_json::from_value(
+            serde_json::json!({"request":"x","result":"question without punctuation","outcome":"needs_input"}),
+        )
+        .unwrap();
+        assert_eq!(row.outcome, Some(TaskOutcome::NeedsInput));
+        assert_eq!(serde_json::to_value(row).unwrap()["outcome"], "needs_input");
+        for bad in [
+            serde_json::json!(true),
+            serde_json::json!("unknown"),
+            serde_json::json!({}),
+        ] {
+            assert!(
+                serde_json::from_value::<EarlierTask>(serde_json::json!({"request":"x","result":"?","outcome":bad}))
+                    .is_err()
+            );
+        }
+        let event: TaskUpdated = serde_json::from_value(
+            serde_json::json!({"task_id":1,"state":"done","title":"x","origin":"user","outcome":"completed"}),
+        )
+        .unwrap();
+        assert_eq!(event.outcome, Some(TaskOutcome::Completed));
+        let old: TaskUpdated =
+            serde_json::from_value(serde_json::json!({"task_id":1,"state":"done","title":"x"})).unwrap();
+        assert_eq!(old.outcome, None);
+    }
+
     use super::*;
 
     #[test]

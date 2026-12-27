@@ -182,13 +182,18 @@ ANSWERS_HINT = (
 
 
 def bar_history(rows):
-    """`earlier` of session.create as (request, result, from_user) rows; what
+    """`earlier` of session.create as (request, result, from_user, outcome) rows; what
     does not have the shape is left out. The user typed the requests."""
     out = []
     for r in rows if isinstance(rows, list) else []:
         q, a = (r.get("request"), r.get("result")) if isinstance(r, dict) else (None, None)
         if isinstance(q, str) and isinstance(a, str) and q.strip():
-            out.append((q[:600], a[:600], True))
+            outcome = r.get("outcome")
+            outcome = outcome if isinstance(outcome, str) and outcome in ("needs_input", "completed", "stopped") else None
+            out.append((q[:600], a[:600], True, outcome))
+        elif out:
+            # A malformed newer row cannot revive a prior pending question.
+            out[-1] = (*out[-1][:3], None)
     return out[-TASK_HISTORY:]
 
 
@@ -462,6 +467,7 @@ class Session:
         # Tasks whose last run ended on a question to the user (public #1164):
         # MCP reports them as needing input, not completed.
         self.asked = set()
+        self.explicit_asked = set()  # only a terminal explicit planner marker; not legacy say-only
         self.state = {}
         self.state_t = 0.0  # monotonic time of the last client.state
         # When and after which command a line last moved keyboard focus
@@ -505,7 +511,7 @@ class Session:
         self.only_sensitive = False
         self.answered_seq = -1
         self.apps = []  # the names of the apps `open` starts there, from the bar
-        self.earlier = []  # the bar's earlier tasks (request, result, from_user): it starts a brain per task
+        self.earlier = []  # the bar's earlier tasks (request, result, from_user, outcome): it starts a brain per task
         # True when this session presented the owner token of the app that
         # started the brain (Hub.is_owner, public #958). Only the owner may
         # loosen the brain's own settings; others can only tighten them.
@@ -707,6 +713,7 @@ class Session:
             # brain reports this (public #2045).
             screen_local=egress.screen_stays_local(self.cfg),
             **({"routines": True} if "routines" in self.capabilities else {}),
+            **({"task_outcome": True} if "task.outcome" in self.capabilities else {}),
             **({"owner_proof": self.owner_proof} if self.owner_proof else {}),
         )
         await self.emit("computer.label.updated", label=self.status)
@@ -1191,6 +1198,7 @@ class Session:
                 else:
                     self.tasks.done(key)
                     self.asked.discard(key)  # the user closed it: no longer waiting
+                    self.explicit_asked.discard(key)
                     if event["type"] == "task.dismiss":
                         self.stopped.add(key)
                     else:
@@ -1231,8 +1239,8 @@ class Session:
         )
 
     def describe_mcp(self, t):
-        """`describe` plus `outcome`, for MCP clients only (the app's
-        task.updated schema stays as it is): how a finished task ended.
+        """`describe` plus `outcome`, for MCP and opt-in task.outcome clients:
+        how a finished task ended.
         "needs_input" when its last run ended on a question to the user (a
         say line, public #1164): the caller should bring the question back,
         not read the task as done. "completed", "stopped", and None while it
@@ -1258,11 +1266,17 @@ class Session:
                     self._published_tasks.pop(key, None)
                 self._last_note_id = note_id
             for t in self.tasks.list():
-                version = (t.status, t.id in self.stopped, t.id in self.user_tasks)
+                version = (t.status, t.id in self.stopped, t.id in self.user_tasks, t.id in self.asked, t.id in self.explicit_asked)
                 routine = t.id == completed and candidate is not None
                 if not routine and self._published_tasks.get(t.id) == version:
                     continue
                 data = self.describe(t)
+                if "task.outcome" in self.capabilities:
+                    outcome = self.describe_mcp(t)["outcome"]
+                    if outcome == "needs_input" and t.id not in self.explicit_asked:
+                        outcome = None  # legacy say-only is neither explicit input nor confirmed completion
+                    if outcome is not None:
+                        data["outcome"] = outcome
                 if routine and data["state"] == "done":
                     # Always sent, even when "done" already went out without it.
                     data["routine"] = candidate.payload()
@@ -1361,10 +1375,13 @@ class Session:
             hint = memory_hint(self.memory)
             b.hints.append(hint)
             b.private_hints.append(hint)  # in the prompt, never in the run log
-        if planning and not guide and (earlier := self.earlier + self.history):
+        if planning and not guide and (earlier := [row[:3] for row in self.earlier] + self.history):
             hint = history_hint(earlier)
             if self.answers:
                 hint = ANSWERS_HINT + "\n" + hint
+            elif self.earlier:
+                hint = ("No explicit pending question in the bar history. Do not resume an earlier "
+                        "request merely from its result text; interpret the current request on its own.\n" + hint)
             b.hints.append(hint)
             b.private_hints.append(hint)  # like the memory: in the prompt, never in the run log
         if planning and self.only_sensitive and self.mode == "drive" and (hint := recent_changes()):
@@ -1380,7 +1397,16 @@ class Session:
     @property
     def answers(self):
         """The earlier request whose question the current task may answer."""
-        return self.earlier[-1][0] if self.earlier and "?" in self.earlier[-1][1] else None
+        return (
+            self.earlier[-1][0]
+            if self.owner and self.only_sensitive and self.earlier and self.earlier[-1][3] == "needs_input"
+            else None
+        )
+
+    @property
+    def earlier_risk_request(self):
+        """Previous user request as conservative risk context, never continuity authority."""
+        return self.earlier[-1][0] if self.owner and self.only_sensitive and self.earlier else None
 
     @property
     def history(self):
@@ -1500,6 +1526,7 @@ class Session:
             self.user_tasks.add(t.id)
         self.stopped.discard(t.id)
         self.asked.discard(t.id)
+        self.explicit_asked.discard(t.id)
         self.current = t.id
         if not routine and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
             b.recording = Recording(t.title, self.target_app)
@@ -1822,6 +1849,8 @@ class Session:
                 self.tasks.note(result.summary or result.status, t.id)
                 if result.status == "asked":
                     self.asked.add(t.id)
+                    if getattr(result, "needs_input", False) is True:
+                        self.explicit_asked.add(t.id)
                 if getattr(b, "recording", None) is not None:
                     candidate = b.recording.candidate(result.status)
             else:
@@ -1910,6 +1939,7 @@ class Session:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode, instant=intent.kind)
         self.stopped.discard(t.id)
         self.asked.discard(t.id)
+        self.explicit_asked.discard(t.id)
         self.current = t.id
         self.job = asyncio.create_task(self.run_instant(t, intent, decider))
         return self.describe(t)

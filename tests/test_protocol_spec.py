@@ -228,6 +228,41 @@ async def drive(s: Session, ws: FakeWS, sent: list, done) -> None:
                 return
 
 
+def test_task_outcome_metadata_wire_contract():
+    async def run():
+        for supported in (False, True):
+            ws = FakeWS()
+            s = Session(Config(provider="fake:demo", decider="fake"), ws)
+            create = dict(DEFS["SessionCreate"]["examples"][0])
+            if supported:
+                create["capabilities"] = ["task.outcome"]
+            await s.create(create)
+            started = await ws.queue.get()
+            assert started["type"] == "session.created"
+            assert started["data"].get("task_outcome", False) is supported
+            t = s.tasks.add("fixture", activate=True)
+            s.user_tasks.add(t.id)
+            await s.publish_tasks()
+            # A queued/active task never claims a terminal outcome.
+            active = [ev for ev in ws.text if ev["type"] == "task.updated"][-1]
+            assert "outcome" not in active["data"]
+            s.tasks.done(t.id)
+            s.asked.add(t.id)
+            await s.publish_tasks()
+            done = [ev for ev in ws.text if ev["type"] == "task.updated"][-1]
+            assert "outcome" not in done["data"]
+            s.explicit_asked.add(t.id)
+            await s.publish_tasks()
+            explicit = [ev for ev in ws.text if ev["type"] == "task.updated"][-1]
+            assert explicit["data"].get("outcome") == ("needs_input" if supported else None)
+            s.stopped.add(t.id)
+            await s.publish_tasks()
+            stopped = [ev for ev in ws.text if ev["type"] == "task.updated"][-1]
+            assert stopped["data"].get("outcome") == ("stopped" if supported else None)
+            await s.close()
+    asyncio.run(run())
+
+
 # A deleting combo the session's own gate confirms: cmd+delete (Move to
 # Trash) under the macOS key names; on a Windows brain `delete` is forward
 # delete, and Shift+Delete (permanent delete) is the one that asks.

@@ -313,7 +313,7 @@ public class Bar : Application
     readonly List<string> said = new List<string>();
     // What you asked and how it ended, so that you can answer a question. Only
     // in memory, for half an hour; every task gets a client and a brain of its own.
-    class Earlier { public string Request, Result; public DateTime At; }
+    class Earlier { public string Request, Result, Outcome; public DateTime At; }
     readonly List<Earlier> earlier = new List<Earlier>();
     string asked; // the running task
     bool question; // it ended with a question to you
@@ -457,7 +457,12 @@ public class Bar : Application
         if (!File.Exists(Worker.Client)) { Finish(false, "The Freefall client is missing: " + Worker.Client); return; }
         earlier.RemoveAll(delegate(Earlier t) { return DateTime.Now - t.At > TimeSpan.FromMinutes(30); });
         var before = new List<Dictionary<string, object>>();
-        foreach (var t in earlier) before.Add(new Dictionary<string, object> { { "request", t.Request }, { "result", t.Result } });
+        foreach (var t in earlier)
+        {
+            var row = new Dictionary<string, object> { { "request", t.Request }, { "result", t.Result } };
+            if (t.Outcome != null) row["outcome"] = t.Outcome;
+            before.Add(row);
+        }
         asked = text; question = false;
         said.Clear(); lastLog = ""; askId = null; refused = false; killAt = DateTime.MaxValue; began = DateTime.Now;
         step.Text = "Starting"; stop.IsEnabled = true;
@@ -492,7 +497,7 @@ public class Bar : Application
             case "say": said.Add(text); step.Text = text; break;
             case "ask": Ask(m, text); break;
             case "unask": askId = null; CloseAsk(); break;
-            case "end": Finish(Equals(m["ok"], true), text); break;
+            case "end": Finish(Equals(m["ok"], true), text, Str(m, "outcome")); break;
         }
     }
 
@@ -546,9 +551,12 @@ public class Bar : Application
         if (Running && DateTime.Now > killAt) Finish(false, "Stopped.");
     }
 
-    void Finish(bool ok, string text)
+    void Finish(bool ok, string text, string outcome = null)
     {
         bool ran = run != null;
+        // Stop wins against a terminal message already queued to the UI.
+        if (killAt != DateTime.MaxValue && ran) { ok = false; text = "Stopped."; outcome = "stopped"; }
+        outcome = !ok ? (outcome == "stopped" ? outcome : null) : (outcome == "needs_input" || outcome == "completed" ? outcome : null);
         tick.Stop();
         if (run != null) { run.Kill(); run = null; }
         if (drop != null) drop.Done(ok);
@@ -564,9 +572,9 @@ public class Bar : Application
         if (ran)
         {
             string all = string.Join(" ", lines);
-            earlier.Add(new Earlier { Request = asked, Result = all.Length > 600 ? all.Substring(0, 600) : all, At = DateTime.Now });
+            earlier.Add(new Earlier { Request = asked, Result = all.Length > 600 ? all.Substring(0, 600) : all, Outcome = outcome, At = DateTime.Now });
             if (earlier.Count > 6) earlier.RemoveAt(0);
-            question = ok && all.Contains("?");
+            question = ok && outcome == "needs_input";
         }
         hint.Text = question ? ReplyHint : Hint;
         Show(fresh, earlier.Count > 0);

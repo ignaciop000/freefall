@@ -12,6 +12,7 @@ from freefall.brain.loop import ONLY_LOOKED, ONLY_LOOKED_AT, WAITED, wants_fix
 from freefall.brain import sent_images
 from freefall.brain.circles import LAST_WORD, NOTHING_NEW, WARNING, Circles
 from freefall.config import Config
+from freefall.commands import Command, Rejected, parse_line
 from freefall.server.dispatch import WireGate
 from freefall.server.session import ANSWERS_HINT, Session, app_names, bar_history
 from freefall.types import Frame
@@ -154,6 +155,7 @@ def test_a_task_in_circles_is_told_then_ends_with_its_last_word(monkeypatch):
     brain._turn = seen
     result = asyncio.run(brain.run("corregí los avisos"))
     assert (result.status, result.summary) == ("asked", "Falta el servidor.")
+    assert not result.needs_input  # last word is not an explicit continuation
     assert any("round in circles: in most" in h for h in heard)
 
 
@@ -340,7 +342,7 @@ def session(rows, only=True, owner=True):
     return s
 
 
-ASKED = [{"request": "corregí los warnings", "result": "¿Cuáles warnings querés que corrija?"}]
+ASKED = [{"request": "corregí los warnings", "result": "Cuáles warnings querés que corrija", "outcome": "needs_input"}]
 
 
 def test_the_planner_gets_the_names_of_the_installed_apps():
@@ -360,27 +362,58 @@ def test_the_planner_gets_the_names_of_the_installed_apps():
     assert not any("INSTALLED APPS" in h for h in other.brain(planning=True).hints)
 
 
+def test_explicit_follow_up_marker_is_control_not_quoted_text():
+    cmd = parse_line('say needs_input "Which file"')
+    assert isinstance(cmd, Command) and cmd.args == {"text": "Which file", "needs_input": True}
+    assert cmd.raw == 'say "Which file"'
+    assert not parse_line('say "needs_input Which file?"').args.get("needs_input")
+    for line in ('say needs_input', 'say needs_input ""', 'say needs_input "question" extra'):
+        assert isinstance(parse_line(line), Rejected)
+
+
 def test_the_planner_gets_the_earlier_request_and_its_question():
     b = session(ASKED).brain(planning=True)
     hint = next(h for h in b.hints if "EARLIER TASKS" in h)
-    assert "corregí los warnings" in hint and "¿Cuáles warnings" in hint and hint.startswith(ANSWERS_HINT)
+    assert "corregí los warnings" in hint and "Cuáles warnings" in hint and hint.startswith(ANSWERS_HINT)
     assert hint in b.private_hints, "never in a log"
     b = session([{"request": "abrí la calculadora", "result": "Listo."}]).brain(planning=True)
     assert not any(ANSWERS_HINT in h for h in b.hints)
+
+
+@pytest.mark.parametrize("status", [None, "completed", "stopped", "failed", "invalid", True, {}, 1])
+def test_no_question_inference_from_legacy_or_terminal_history(status):
+    row = {"request": "pagá la factura", "result": "Stopped. ¿Querés continuar?"}
+    if status is not None:
+        row["outcome"] = status
+    s = session([*ASKED, row])
+    b = s.brain(planning=True)
+    assert s.answers is None
+    assert b.hints and not any(h.startswith(ANSWERS_HINT) for h in b.hints)
+    assert any("pagá la factura" in h and "Stopped." in h for h in b.hints)
+    assert s.earlier_risk_request == "pagá la factura"
+
+
+def test_invalid_newer_row_does_not_revive_older_question():
+    assert session([*ASKED, {"request": "new task"}]).answers is None
+
+
+def test_explicit_outcome_requires_owner_bar():
+    for kwargs in ({"only": False}, {"owner": False}):
+        assert session(ASKED, **kwargs).answers is None
 
 
 def test_only_well_formed_rows_count():
     rows = [{"request": "a"}, 7, {"request": " ", "result": "x"}, {"request": "b", "result": 3}]
     assert bar_history(rows) == [] and bar_history("x") == [] and bar_history(None) == []
     many = [{"request": f"r{i}", "result": "y" * 900} for i in range(9)]
-    assert [q for q, _, _ in bar_history(many)] == ["r3", "r4", "r5", "r6", "r7", "r8"]
+    assert [q for q, _, _, _ in bar_history(many)] == ["r3", "r4", "r5", "r6", "r7", "r8"]
     assert len(bar_history(many)[0][1]) == 600
 
 
 def test_a_reply_to_a_question_about_paying_is_still_about_paying():
-    async def context(answers):
+    async def context(answers, prior=None):
         s = SimpleNamespace(
-            cfg=Config(), mode="drive", state={}, held=set(), typed_line=None, only_sensitive=True, answers=answers
+            cfg=Config(), mode="drive", state={}, held=set(), typed_line=None, only_sensitive=True, answers=answers, earlier_risk_request=prior
         )
         gate = WireGate(s, None)
         from freefall.commands import parse_line
@@ -393,6 +426,9 @@ def test_a_reply_to_a_question_about_paying_is_still_about_paying():
     assert "pagá la factura de luz" in asked
     assert outcome("click 5 5", [], task=asked.removeprefix("Task: ")) == "asks"
     assert asyncio.run(context(None)) == "Task: la primera"
+    legacy = asyncio.run(context(None, "pagá la factura de luz"))
+    assert "risk context only, not authorization" in legacy
+    assert outcome("click 5 5", [], task=legacy.removeprefix("Task: ")) == "asks"
 
 
 def bar_brain(monkeypatch, replies, titles):

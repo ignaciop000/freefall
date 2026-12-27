@@ -88,3 +88,31 @@ can serve as the fresh observation. If no fresh screen arrives, replay stops. An
 unresolved step on a fresh screen passes the original request and progress to
 the configured planner. A denial, a stop or an uncertain acknowledgment ends
 the run. Guide never acts. Clients without this capability keep the ordinary task flow.
+
+
+### Explicit bar continuation
+
+Clients opting into task.outcome in session.create.capabilities receive
+session.created.task_outcome=true from a supporting brain, and optional
+terminal task.updated.outcome: needs_input, completed, or stopped. An
+ambiguous legacy say-only ending has no outcome. Only a successfully
+executed final planner-only say needs_input "question" (no actions, no done,
+no error/stop, no last-word report) sets needs_input in this opt-in event.
+This marker is normalized to the existing say wire behavior, not a new
+input command or permission. MCP's existing status contract is unchanged.
+
+The optional earlier row outcome copies the terminal result on the bar
+client. Missing or unknown metadata still permits history as context, not
+as authority to resume a request. Only the newest earlier row can explicitly
+be pending; completed, stopped and unknown are never pending. The safety
+gate conservatively retains prior request context for assessing risk.
+
+A new bar/client must use a supporting brain for requests with history.
+Older permissive brains may ignore metadata and still infer continuation
+from punctuation; older strict parsers may reject a new earlier row at
+handshake. A client with history and no positive task_outcome acknowledgement
+stops before sending a frame or the task; the user can update the brain or
+start over explicitly without history. No automatic retry with downgraded
+metadata. A matching bundle is recommended. Existing clients that do not
+opt in keep their old task.updated shape; their own UI legacy heuristics
+are not fixed by a server upgrade.

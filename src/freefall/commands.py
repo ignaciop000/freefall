@@ -7,6 +7,7 @@ One command per line; a line is executed as soon as its newline arrives.
     press KEY[+KEY]     hold KEY | release KEY                  wait MS
     hold mouse [left|right|middle] | release mouse
     inspect X Y W H     say "short spoken reply"                done "summary"
+    say needs_input "question"       (planner-only explicit follow-up marker)
     task add "..." | task activate ID | task done ID | note "..."
     point "Click the Apply button"   (hand one mouse step to the pointer lane)
     open "Safari" | open "Downloads"  (open or bring forward an app, or open a
@@ -422,6 +423,16 @@ def parse_line(
     if verb in INK_VERBS:
         return draw.parse(verb, verb_word, rest, raw, index, in_bounds, (width, height), elements, Command)
 
+    if verb == "say" and re.match(r"needs_input(?:\s|$)", rest):
+        # Planner-only marker; the existing say wire command is unchanged.
+        # The marker must be outside a single quoted string, not in its text.
+        text = rest.removeprefix("needs_input").strip()
+        if not re.fullmatch(r'"(?:[^"\\]|\\.)*"', text):
+            return bad('say needs_input requires one double-quoted question')
+        message = _unquote(text)
+        if not message.strip():
+            return bad("say needs_input needs a question")
+        return Command("say", {"text": message, "needs_input": True}, f"say {quote(message)}", index, source=raw)
     if verb in STRING_VERBS:
         quoted = len(rest) >= 2 and rest[0] in "\"'" and rest[-1] == rest[0]
         if not quoted and m.group(1)[0].isupper():

@@ -184,6 +184,57 @@ def test_the_planner_never_presses_the_key_the_model_decided_against():
     assert result.status == "asked" and result.summary == "Which file should I delete?"
 
 
+def test_only_explicit_terminal_say_requests_a_follow_up():
+    for line, expected in [
+        ('say needs_input "Which file should I delete"\n', True),
+        ('say "Which file should I delete?"\n', False),
+        ('say "needs_input is a marker?"\n', False),
+        ('say needs_input "Which file"\nsay "a report"\n', False),
+    ]:
+        brain, _, backend, _ = make(line, max_turns=1)
+        result = asyncio.run(brain.run("clean up the folder"))
+        assert not posted(backend)
+        assert result.status == "asked" and result.needs_input is expected
+
+
+def test_follow_up_marker_does_not_survive_action_or_a_later_turn():
+    brain, _, _, _ = make(['say needs_input "Need a choice"\npress ctrl+s\n', 'say "Finished reporting"\n'], verify_done=False)
+    result = asyncio.run(brain.run("save the test document"))
+    assert not result.needs_input
+    brain, _, _, _ = make('say needs_input "Need a choice"\ndone "Finished"\n', verify_done=False)
+    result = asyncio.run(brain.run("test"))
+    assert not result.needs_input
+
+
+@pytest.mark.parametrize("line, expected", [
+    ('say "Report: what is missing?"\n', None),
+    ('say needs_input "Which file"\n', "needs_input"),
+    ('say needs_input "Which file"\ndone "complete"\n', "completed"),
+])
+def test_actual_planner_outcome_reaches_opt_in_session(line, expected):
+    from freefall.server.session import Session
+    from freefall.config import Config
+    from test_protocol_spec import FakeWS, errors
+
+    async def run():
+        brain, _, backend, _ = make(line, max_turns=1, verify_done=False)
+        ws = FakeWS()
+        session = Session(Config(provider="fake:"), ws)
+        session.capabilities = {"task.outcome"}
+        task = session.tasks.add("test fixture", activate=True)
+        session.user_tasks.add(task.id)
+        session.current = task.id
+        try:
+            await session.plan(brain, task)
+            terminal = [event for event in ws.text if event["type"] == "task.updated" and event["data"]["state"] in ("done", "stopped")][-1]
+            assert terminal["data"].get("outcome") == expected
+            assert not errors(terminal)
+            assert not posted(backend)
+        finally:
+            await session.close()
+    asyncio.run(run())
+
+
 def test_the_planner_tells_the_model_its_reply_ended_inside_the_thinking():
     cut = "<think>\nThe user wants the file saved. The shortcut is Ctrl+S.\npress ctrl+s\nThen the name"
     brain, provider, backend, _ = make([cut, 'done "nothing to do"\n'], verify_done=False)

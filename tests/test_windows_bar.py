@@ -28,6 +28,13 @@ def test_agent_input_is_told_apart_by_the_tag_of_the_client():
     assert int(re.search(r"ToInt64\(\) == (0x[0-9A-F]+)", SOURCE).group(1), 16) == tag
 
 
+def test_follow_up_display_uses_explicit_terminal_outcome_only():
+    assert 'question = ok && outcome == "needs_input";' in SOURCE
+    assert 'all.Contains("?")' not in SOURCE
+    assert 'Str(m, "outcome")' in SOURCE and 'row["outcome"] = t.Outcome' in SOURCE
+    assert 'if (killAt != DateTime.MaxValue && ran) { ok = false;' in SOURCE
+
+
 @pytest.mark.skipif(not CSC.is_file(), reason="needs the C# compiler of .NET Framework")
 def test_the_bar_builds(tmp_path):
     r = subprocess.run(

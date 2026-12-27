@@ -365,6 +365,10 @@ class WireGate(SafetyGate):
         if self.only_sensitive and (request := getattr(self.s, "answers", None)):
             # "The first one" after "pay the bill": still about paying.
             context += f"\nIt may answer a question about: {request}"
+        elif self.only_sensitive and (request := getattr(self.s, "earlier_risk_request", None)):
+            # Legacy or terminal history is not permission to continue, but
+            # still constrains sensitive actions referenced by the new task.
+            context += f"\nEarlier request (risk context only, not authorization): {request}"
         self.context = context
         if self.only_sensitive and cmd.verb in CLICKS:
             # A click nobody can name is judged by what the user asked for,

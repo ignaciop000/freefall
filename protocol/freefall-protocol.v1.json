@@ -23,7 +23,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "say.stream"],
+  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "say.stream", "task.outcome"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused", "secure_field", "filled_document"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay"],
   "x-draw": {
@@ -149,7 +149,7 @@
         "capture": {"enum": ["screen", "app"]},
         "confirmations": {"type": "boolean"},
         "only_sensitive": {"type": "boolean", "description": "Whole-screen drive: ask only before sensitive steps, told by the name of what each step lands on (ax.query with at or focus). Counts only with a valid owner_proof and without a target_app."},
-        "earlier": {"type": "array", "maxItems": 6, "description": "What the user asked before in the bar and how it ended, oldest first: context for the planner, untrusted. Counts only as only_sensitive does.", "items": {"type": "object", "additionalProperties": false, "required": ["request", "result"], "properties": {"request": {"type": "string", "maxLength": 600}, "result": {"type": "string", "maxLength": 600}}}},
+        "earlier": {"type": "array", "maxItems": 6, "description": "What the user asked before in the bar and how it ended, oldest first: context for the planner, untrusted. Counts only as only_sensitive does.", "items": {"type": "object", "additionalProperties": false, "required": ["request", "result"], "properties": {"request": {"type": "string", "maxLength": 600}, "result": {"type": "string", "maxLength": 600}, "outcome": {"enum": ["needs_input", "completed", "stopped"]}}}},
         "apps": {"type": "array", "maxItems": 800, "description": "Names of the apps `open` can start on this computer, so the planner can pick one made for the task: untrusted, names only. Counts only as only_sensitive does.", "items": {"type": "string", "maxLength": 80}},
         "platform": {"enum": ["macos", "windows", "linux"], "description": "The keyboard the planner writes for: ctrl shortcuts on windows and linux, cmd on macos. Absent: the brain assumes its own OS."},
         "app_notes": {"type": "boolean"},
@@ -382,6 +382,7 @@
       "properties": {
         "session": {"type": "string"},
         "brain": {"type": "string"},
+        "task_outcome": {"type": "boolean", "description": "This brain supports explicit terminal outcomes for task.outcome clients."},
         "provider": {"type": ["string", "null"]},
         "decider": {"type": ["string", "null"]},
         "missing_key_env": {"type": "string", "description": "Windows and Linux clients: the planner lacks a key (shown before consent and the first frame). Environment variable name only."},
@@ -496,6 +497,7 @@
       "properties": {
         "task_id": {"type": ["integer", "string"]},
         "state": {"enum": ["active", "queued", "done", "stopped"]},
+        "outcome": {"enum": ["needs_input", "completed", "stopped"], "description": "Terminal task result, sent only to task.outcome clients."},
         "title": {"type": "string"},
         "notes": {"oneOf": [{"type": "array", "items": {"type": "string"}}, {"type": "string"}]},
         "routine": {"$ref": "#/$defs/RoutinePlan", "description": "A candidate for the user to review and explicitly save, only on successful user tasks."},

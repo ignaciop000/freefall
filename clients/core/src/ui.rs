@@ -28,7 +28,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::consent;
-use crate::protocol::{BrainEvent, ConfirmRequest, EarlierTask};
+use crate::protocol::{BrainEvent, ConfirmRequest, EarlierTask, TaskOutcome};
 use crate::record::{self, Record};
 use crate::session::Client;
 use crate::transport::Transport;
@@ -72,16 +72,21 @@ pub fn parse_task(line: &str) -> Result<String, String> {
 fn earlier_tasks(line: &str) -> Vec<EarlierTask> {
     let v: Value = serde_json::from_str(line).unwrap_or_default();
     let cut = |v: &Value| v.as_str().unwrap_or_default().chars().take(600).collect::<String>();
-    let mut tasks: Vec<EarlierTask> = v["earlier"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|t| EarlierTask {
-            request: cut(&t["request"]),
+    let mut tasks: Vec<EarlierTask> = Vec::new();
+    for t in v["earlier"].as_array().into_iter().flatten() {
+        let request = cut(&t["request"]);
+        if request.trim().is_empty() || !t["result"].is_string() {
+            if let Some(previous) = tasks.last_mut() {
+                previous.outcome = None; // a malformed newer row cannot revive an older question
+            }
+            continue;
+        }
+        tasks.push(EarlierTask {
+            request,
             result: cut(&t["result"]),
-        })
-        .filter(|t| !t.request.is_empty())
-        .collect();
+            outcome: serde_json::from_value::<TaskOutcome>(t["outcome"].clone()).ok(),
+        });
+    }
     tasks.drain(..tasks.len().saturating_sub(6));
     tasks
 }
@@ -119,6 +124,8 @@ pub struct Ui {
     record: Option<Record>,
     /// What the user asked before, oldest first.
     pub earlier: Vec<EarlierTask>,
+    terminal_outcome: Cell<Option<TaskOutcome>>,
+    active_user_task: RefCell<Option<Value>>,
     /// The title of the window in front, for the record.
     front: fn() -> Option<String>,
 }
@@ -138,6 +145,8 @@ impl Ui {
         Rc::new(Ui {
             record,
             earlier,
+            terminal_outcome: Cell::new(None),
+            active_user_task: RefCell::new(None),
             front,
             out: RefCell::new(out),
             replies,
@@ -225,8 +234,34 @@ impl Ui {
         parts.join("\n")
     }
 
+    fn observe_task(&self, task: &crate::protocol::TaskUpdated) {
+        if task.state == "active" && task.origin.as_deref() == Some("user") && self.active_user_task.borrow().is_none()
+        {
+            *self.active_user_task.borrow_mut() = Some(task.task_id.clone());
+        }
+        if self.active_user_task.borrow().as_ref() == Some(&task.task_id) {
+            match (task.state.as_str(), task.outcome) {
+                ("done", Some(TaskOutcome::NeedsInput)) => self.terminal_outcome.set(Some(TaskOutcome::NeedsInput)),
+                ("done", Some(TaskOutcome::Completed)) => self.terminal_outcome.set(Some(TaskOutcome::Completed)),
+                ("stopped", _) => self.terminal_outcome.set(Some(TaskOutcome::Stopped)),
+                ("done", _) => self.terminal_outcome.set(None),
+                _ => {}
+            }
+        }
+    }
+
     pub fn end(&self, ok: bool, text: &str) {
-        self.emit(json!({"ev": "end", "ok": ok, "text": text}));
+        let outcome = if ok {
+            self.terminal_outcome.get()
+        } else {
+            self.terminal_outcome.get().filter(|o| *o == TaskOutcome::Stopped)
+        };
+        self.emit(json!({"ev": "end", "ok": ok, "text": text, "outcome": outcome}));
+    }
+
+    pub fn end_stopped(&self) {
+        self.terminal_outcome.set(Some(TaskOutcome::Stopped));
+        self.end(false, "Stopped.");
     }
 
     fn ask(&self, id: &str, kind: &str, text: &str, seconds: Option<f64>) {
@@ -302,6 +337,7 @@ impl Ui {
             self.note(json!({"ev": "interrupted", "by": by}));
         }
         match event {
+            Some(BrainEvent::TaskUpdated(t)) => self.observe_task(t),
             Some(BrainEvent::Commands(batch)) => {
                 let redacted = |cmd: &crate::protocol::WireCommand| (cmd.cmd_id.clone(), without_typed_text(&cmd.line));
                 let lines: Vec<(String, String)> = batch.cmds.iter().map(redacted).collect();
@@ -415,6 +451,51 @@ mod tests {
         for bad in ["", "hola", "{}", r#"{"task":"  "}"#, r#"{"task":3}"#] {
             assert!(parse_task(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn only_terminal_user_task_outcome_counts() {
+        let (_send, receive) = std::sync::mpsc::channel();
+        let ui = Ui::new(Box::new(Vec::<u8>::new()), receive);
+        let event = |id: i32, state: &str, origin: &str, outcome: Option<TaskOutcome>| crate::protocol::TaskUpdated {
+            task_id: json!(id),
+            state: state.into(),
+            origin: Some(origin.into()),
+            title: "test".into(),
+            outcome,
+        };
+        ui.observe_task(&event(2, "active", "model", None));
+        ui.observe_task(&event(2, "done", "model", Some(TaskOutcome::NeedsInput)));
+        assert_eq!(ui.terminal_outcome.get(), None);
+        ui.observe_task(&event(1, "active", "user", None));
+        ui.observe_task(&event(2, "done", "model", Some(TaskOutcome::NeedsInput)));
+        assert_eq!(ui.terminal_outcome.get(), None);
+        ui.observe_task(&event(1, "done", "user", Some(TaskOutcome::NeedsInput)));
+        assert_eq!(ui.terminal_outcome.get(), Some(TaskOutcome::NeedsInput));
+        ui.observe_task(&event(1, "stopped", "user", Some(TaskOutcome::NeedsInput)));
+        assert_eq!(ui.terminal_outcome.get(), Some(TaskOutcome::Stopped));
+    }
+
+    #[test]
+    fn explicit_outcome_in_history_is_validated_without_reading_result() {
+        let got = earlier_tasks(
+            r#"{"earlier":[
+            {"request":"a","result":"?","outcome":"completed"},
+            {"request":"b","result":"no punctuation","outcome":"needs_input"},
+            {"request":"c","result":"?","outcome":true},
+            {"request":"d","result":"?"},
+            {"request":"e","result":"?","outcome":"stopped"}]}"#,
+        );
+        assert_eq!(
+            got.iter().map(|t| t.outcome).collect::<Vec<_>>(),
+            vec![
+                Some(TaskOutcome::Completed),
+                Some(TaskOutcome::NeedsInput),
+                None,
+                None,
+                Some(TaskOutcome::Stopped)
+            ]
+        );
     }
 
     #[test]
