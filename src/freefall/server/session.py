@@ -437,6 +437,7 @@ class Session:
         self.serial = 0
         self.sent_cmd_id = None  # the last cmd_id sent in computer.commands (dispatch.py)
         self.pending = {}
+        self.pending_kinds = {}
         self.audio = bytearray()
         # Push to talk ran past MAX_TALK_S: the rest is dropped and input.audio.end says so.
         self.audio_overflow = False
@@ -598,6 +599,7 @@ class Session:
 
     async def request(self, key, kind, timeout, **data):
         future = self.pending[key] = asyncio.get_running_loop().create_future()
+        self.pending_kinds[key] = kind
         try:
             await self.emit(kind, **data)
             async with asyncio.timeout(timeout):
@@ -606,6 +608,14 @@ class Session:
             return None
         finally:
             self.pending.pop(key, None)
+            self.pending_kinds.pop(key, None)
+
+    def expects_reply(self, key, kind):
+        """Only an outstanding request of this kind may consume a reply."""
+        if not isinstance(key, str) or self.pending_kinds.get(key) != kind:
+            return False
+        future = self.pending.get(key)
+        return future is not None and not future.done()
 
     def resolve(self, key, value):
         future = self.pending.get(key)
@@ -1127,7 +1137,7 @@ class Session:
                     if current is not None and isinstance(r, dict) and r.get("cmd_id") == current:
                         self.resolve(current, r)
             case "confirm.reply":
-                if d["confirm_id"] != getattr(self, "cmd_id", None):
+                if self.expects_reply(d["confirm_id"], "confirm.request"):
                     newest = self.ring.newest()  # the last screen from before the answer
                     self.answered_seq = newest.seq if newest is not None else -1
                     self.resolve(d["confirm_id"], d["approved"] is True)
@@ -1161,7 +1171,8 @@ class Session:
             case "live.stop":
                 await self.live_stop()
             case "ax.result":
-                self.resolve(d["query_id"], d)
+                if self.expects_reply(d["query_id"], "ax.query"):
+                    self.resolve(d["query_id"], d)
             case "ax.elements":
                 # Only from a client bound to one target app: its tables hold
                 # that app's elements and nothing else (PROTOCOL.md).
