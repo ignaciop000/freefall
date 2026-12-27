@@ -215,3 +215,19 @@ def test_ollama_api_key_is_scrubbed_from_provider_errors(mock, monkeypatch):
     mock(lambda r: httpx.Response(401, json={"error": {"message": f"bad key {odd_ollama}"}}))
     err = fail_with(get_provider("ollama:llava", Config()))
     assert odd_ollama not in err and MARK in err
+
+
+@pytest.mark.parametrize("scheme,secret", [("Bearer", "q7Z"), ("Basic", "r9!"),
+                                            ("Bearer", "alpha12!beta")])
+@pytest.mark.parametrize("header", ['Authorization: {scheme} {secret}',
+                                     '"Authorization": "{scheme} {secret}"',
+                                     "'Authorization': '{scheme} {secret}'"])
+def test_explicit_authorization_errors_redact_short_or_unusual_credentials(keys, mock, scheme, secret, header):
+    # Explicit headers are credential fields even when a gateway echoes a bad
+    # short token or a token containing characters outside Bearer's grammar.
+    line = header.format(scheme=scheme, secret=secret)
+    mock(lambda r: httpx.Response(400, json={"error": {"message": line + " (400)"}}))
+    msg = fail_with(get_provider("openrouter:x/y", Config()))
+    assert secret not in msg
+    assert "beta" not in msg
+    assert f"{scheme} {MARK}" in msg and "(400)" in msg
