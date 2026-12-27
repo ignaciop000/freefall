@@ -1933,7 +1933,6 @@ fn pointer_lines_on_an_expired_frame_fail_closed() {
     assert_eq!(r[0]["ok"], json!(true), "{r:?}");
 }
 
-
 #[test]
 fn a_fatal_brain_message_releases_input_before_the_client_is_dropped() {
     for broken in ["disconnect", "malformed"] {
