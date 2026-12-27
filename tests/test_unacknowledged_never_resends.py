@@ -152,3 +152,34 @@ def test_a_confirmation_ended_by_a_disconnect_is_a_no():
         return await asyncio.wait_for(asked, 1.0)
 
     assert asyncio.run(run()) is False
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "junk",
+        {},
+        {"error": f"{AX_FOCUS_FAILED}: no focus"},
+        {"ok": 0, "error": f"{AX_FOCUS_FAILED}: no focus"},
+        {"ok": "false", "error": f"{AX_FOCUS_FAILED}: no focus"},
+        {"ok": None, "error": f"{AX_FOCUS_FAILED}: no focus"},
+        {"ok": False, "error": {"reason": "refused"}},
+        {"ok": True, "error": "contradictory failure"},
+    ],
+)
+def test_malformed_acknowledgement_is_unknown_even_on_fast_path(monkeypatch, reply):
+    async def fast(self, cmd, frame, context, allow_fast=True, **plan):
+        return Verdict("allow", "fast path", risk=0.0, decision_ms=0.0, backend="test", fast=allow_fast)
+
+    monkeypatch.setattr(WireGate, "assess", fast)
+
+    async def run():
+        async with session() as s:
+            posted = counting(s, reply)
+            out = await s.call("act", lines=["click 10 10", "click 20 20"])
+            return posted, out, list(s.acted)
+
+    posted, out, acted = asyncio.run(run())
+    assert posted == ["click 10 10"]
+    assert out == [f"click 10 10 ({UNKNOWN})"]
+    assert acted == []

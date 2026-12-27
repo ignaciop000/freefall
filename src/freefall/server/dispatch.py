@@ -867,14 +867,18 @@ class WireSink(Executor):
             return ExecResult(cmd, error=s.held_message())
         s.sent_cmd_id = s.cmd_id
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
-        if reply is None:
-            # Sent, and the app never answered: it may have run. The planner is
-            # told that, not "it failed", so it checks the screen instead of
-            # repeating a click that already happened.
+        if (
+            not isinstance(reply, dict)
+            or (reply.get("ok") is not True and reply.get("ok") is not False)
+            or (reply.get("error") is not None and not isinstance(reply["error"], str))
+            or (reply["ok"] is True and reply.get("error"))
+        ):
+            # Sent, but missing or contradictory acknowledgement: it may
+            # have run. An invalid result must never trigger AX fallback or
+            # be recorded as a success. Check the screen before retrying.
             return ExecResult(cmd, error=NO_ACKNOWLEDGEMENT)
-        if not isinstance(reply, dict) or reply.get("ok") is not True:
-            error = reply.get("error") if isinstance(reply, dict) else None
-            return ExecResult(cmd, error=error or "refused by the app")
+        if reply["ok"] is False:
+            return ExecResult(cmd, error=reply.get("error") or "refused by the app")
         if cmd.verb in MUTATING:
             acked = s.clock.now()
             s.acted.append((acked, cmd.verb, cmd.raw))

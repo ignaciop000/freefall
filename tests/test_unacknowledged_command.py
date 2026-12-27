@@ -35,7 +35,7 @@ async def session():
     [
         (None, "sent, no acknowledgement: it may have run"),
         ({"ok": False, "error": "refused by the app"}, "error: refused by the app"),
-        ("junk", "error: refused by the app"),
+        ("junk", "sent, no acknowledgement: it may have run"),
     ],
 )
 def test_a_click_reports_what_the_app_said(reply, status):
