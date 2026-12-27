@@ -16,7 +16,9 @@ what the sources say. It fails unless the package has:
   - the Start menu entry "Freefall" running freefall.cmd;
   - bin\\ added to PATH;
   - the setup pages (license, progress, a last page naming the folder);
-  - the upgrade code of every earlier release, so it upgrades in place.
+  - the upgrade code of every earlier release, so it upgrades in place;
+  - removal of the old product inside the transaction, before processing new
+    components, so a failed upgrade can roll back to the previous version.
 On Windows it reads the MSI through msi.dll; elsewhere through msiinfo
 (msitools).
 
@@ -57,6 +59,7 @@ TABLES = (
     "Environment",
     "Dialog",
     "InstallUISequence",
+    "InstallExecuteSequence",
     "CustomAction",
     "Property",
 )
@@ -235,6 +238,23 @@ def problems(tables: dict[str, Table]) -> list[str]:
     props = {p["Property"]: p["Value"] for p in tables.get("Property", [])}
     if props.get("UpgradeCode", "").upper() != UPGRADE_CODE:
         out.append(f"UpgradeCode is {props.get('UpgradeCode')!r}, expected {UPGRADE_CODE}: it would not upgrade 0.2.0")
+    # MajorUpgrade's default schedules removal before InstallInitialize.
+    # An early removal within the transaction is rollback-capable, without
+    # requiring the component reference-count rules of a late removal.
+    required = ("InstallInitialize", "RemoveExistingProducts", "ProcessComponents", "InstallFinalize")
+    sequence = tables.get("InstallExecuteSequence", [])
+    try:
+        ordered = []
+        for name in required:
+            matches = [row for row in sequence if row.get("Action") == name]
+            if len(matches) != 1:
+                raise ValueError()
+            ordered.append(int(matches[0].get("Sequence", "")))
+        transactional = 0 < ordered[0] < ordered[1] < ordered[2] < ordered[3]
+    except (TypeError, ValueError):
+        transactional = False
+    if not transactional:
+        out.append("InstallExecuteSequence: previous version removal is not early within the rollback transaction")
     return out
 
 

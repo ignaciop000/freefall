@@ -67,6 +67,14 @@ def good() -> dict:
         "Environment": [{"Environment": "FreefallPath", "Name": "=-*PATH", "Value": "[~];[INSTALLFOLDER]bin"}],
         "Dialog": [{"Dialog": n} for n in ("WelcomeEulaDlg", "ProgressDlg", "ExitDialog", "FatalError")],
         "InstallUISequence": [{"Action": n} for n in ("CostFinalize", "WelcomeEulaDlg", "ProgressDlg", "ExitDialog")],
+        "InstallExecuteSequence": [
+            {"Action": action, "Sequence": str(seq)}
+            for action, seq in (
+                ("InstallValidate", 1400), ("InstallInitialize", 1500),
+                ("RemoveExistingProducts", 1501), ("ProcessComponents", 1600),
+                ("InstallFinalize", 6600),
+            )
+        ],
         "CustomAction": [
             {
                 "Action": "SetWIXUI_EXITDIALOGOPTIONALTEXT",
@@ -131,6 +139,29 @@ def test_each_missing_piece_fails(change, needle):
     change(t)
     found = check_msi.problems(t)
     assert any(needle in p for p in found), found
+
+
+@pytest.mark.parametrize("sequence", ["1401", "1500", "1600", "6700", "-1", "", "not-an-integer"])
+def test_upgrade_must_remove_previous_version_inside_rollback_transaction(sequence):
+    t = good()
+    action = next(r for r in t["InstallExecuteSequence"] if r["Action"] == "RemoveExistingProducts")
+    action["Sequence"] = sequence
+    assert any("rollback" in p for p in check_msi.problems(t))
+
+
+@pytest.mark.parametrize("action", ["InstallInitialize", "RemoveExistingProducts", "ProcessComponents", "InstallFinalize"])
+def test_upgrade_sequence_requires_all_actions(action):
+    t = good()
+    t["InstallExecuteSequence"] = [r for r in t["InstallExecuteSequence"] if r["Action"] != action]
+    assert any("rollback" in p for p in check_msi.problems(t))
+
+
+def test_upgrade_source_explicitly_selects_transactional_early_schedule():
+    import xml.etree.ElementTree as ET
+    path = ROOT / "clients/windows/packaging/Freefall.wxs"
+    ns = "{http://wixtoolset.org/schemas/v4/wxs}"
+    upgrade = ET.parse(path).find(f".//{ns}MajorUpgrade")
+    assert upgrade is not None and upgrade.get("Schedule") == "afterInstallInitialize"
 
 
 def test_a_shortcut_to_the_file_key_and_a_dot_folder_pass():
