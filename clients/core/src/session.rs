@@ -550,6 +550,22 @@ impl<T: Transport> Client<T> {
     /// Receive and handle at most one message, and carry on after a `wait`
     /// that is over. Returns early when a `wait` ends before `timeout`.
     pub fn pump(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
+        let result = self.pump_one(timeout);
+        if result.is_err() {
+            // The caller may retain this client after a fatal socket or
+            // protocol error. End local action immediately, not on Drop;
+            // no acknowledgement to a broken connection is required.
+            self.stopped = true;
+            self.queue.clear();
+            self.unread.clear();
+            self.wake = None;
+            self.questions.clear();
+            self.release_input();
+        }
+        result
+    }
+
+    fn pump_one(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
         let left = |t: Instant| t.saturating_duration_since(Instant::now());
         let timeout = self.wake.map_or(timeout, |t| timeout.min(left(t)));
         let incoming = match self.unread.pop_front() {

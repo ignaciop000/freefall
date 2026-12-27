@@ -1932,3 +1932,38 @@ fn pointer_lines_on_an_expired_frame_fail_closed() {
     );
     assert_eq!(r[0]["ok"], json!(true), "{r:?}");
 }
+
+
+#[test]
+fn a_fatal_brain_message_releases_input_before_the_client_is_dropped() {
+    for broken in ["disconnect", "malformed"] {
+        let (mut c, mut brain, h) = drive_session();
+        c.cfg.confirm = ConfirmPolicy::Ask;
+        brain.say(
+            "computer.commands",
+            json!({"cmds": [cmd("hold", "hold control"), cmd("wait", "wait 10000"), cmd("later", "press a")]}),
+        );
+        c.pump(T).unwrap();
+        brain.expect("computer.command.results");
+        assert_eq!(h.held.borrow().names(), ["control"]);
+        brain.say(
+            "confirm.request",
+            json!({"confirm_id": "q", "summary": "click 5 5", "countdown_s": 30.0}),
+        );
+        c.pump(T).unwrap();
+        assert!(c.question().is_some());
+        if broken == "disconnect" {
+            drop(brain);
+        } else {
+            brain.0.send_text("not json".into()).unwrap();
+        }
+        // Keep the client alive so Drop cannot mask a leak.
+        assert!(c.pump(T).is_err());
+        assert!(c.stopped(), "{broken}");
+        assert!(h.held.borrow().is_empty(), "{broken}");
+        assert_eq!(h.posted.borrow().last().unwrap().1.to_string(), "key_up control");
+        assert!(c.question().is_none());
+        assert!(!c.capture_once().unwrap());
+        assert_eq!(c.results.len(), 1, "queued commands never run");
+    }
+}
