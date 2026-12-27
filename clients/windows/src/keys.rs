@@ -466,17 +466,21 @@ pub fn require_on_target(
     Ok(())
 }
 
+const UNCONFIRMED_RELEASE: &str =
+    "held input release could not be confirmed; check the keyboard and mouse before continuing";
+
 /// Drive mode, pure. Plans every event's records first (an unknown key
 /// refuses the whole batch before anything is sent), then sends them in
 /// SendInput batches split at sleeps. `send` returns how many records
 /// Windows accepted. `held` follows each event whose records all went out.
-/// When Windows cuts a batch short (UIPI, a secure desktop), it lets go of
-/// everything the agent holds, including a key left down in the middle of
-/// an event (a Unicode character), and returns an error. Typed text goes one
-/// character per call (`pace_typing`, public #939). Each pause between typed
-/// characters goes through `pause`, which sleeps and then checks that typing
-/// may go on (`TypingWatch`); when it says no, everything held is let go and
-/// the error is returned, so a stop lands within one pause.
+/// When Windows cuts a batch short (UIPI, a secure desktop), it attempts to
+/// release everything the agent holds, including a key left down in the
+/// middle of an event (a Unicode character), and returns an error. Typed text
+/// goes one character per call (`pace_typing`, public #939). Each pause between
+/// typed characters goes through `pause`, which sleeps and then checks that
+/// typing may go on (`TypingWatch`); when it says no, the client attempts the
+/// release and returns the error, so a stop lands within one pause. If release
+/// records are incomplete or not accepted, the error reports uncertainty.
 pub fn drive(
     events: &[PlannedEvent],
     screen: VirtualScreen,
@@ -498,10 +502,12 @@ pub fn drive(
             if !gaps[i] {
                 sleep(ms);
             } else if let Err(e) = pause(ms, held) {
+                let expected = held.names().len();
                 let release = release_records(held, screen, layout);
                 held.clear();
-                if !release.is_empty() {
-                    send(&release);
+                let accepted = if release.is_empty() { 0 } else { send(&release) };
+                if release.len() != expected || accepted < release.len() {
+                    return Err(format!("{e}; {UNCONFIRMED_RELEASE}"));
                 }
                 return Err(e);
             }
@@ -530,13 +536,21 @@ pub fn drive(
             }
         }
         if sent < batch.len() {
+            let expected = dangling.len() + held.names().len();
             let mut release = dangling;
             release.extend(release_records(held, screen, layout));
             held.clear();
-            if !release.is_empty() {
-                send(&release);
-            }
-            return Err("input: SendInput was blocked part way (UIPI or a secure desktop); held keys released".into());
+            let accepted = if release.is_empty() { 0 } else { send(&release) };
+            let detail = if release.len() != expected || accepted < release.len() {
+                UNCONFIRMED_RELEASE
+            } else if expected == 0 {
+                "no held input to release"
+            } else {
+                "held input release records accepted"
+            };
+            return Err(format!(
+                "input: SendInput was blocked part way (UIPI or a secure desktop); {detail}"
+            ));
         }
         i = end;
     }
@@ -1675,7 +1689,7 @@ mod tests {
             &mut |_| {},
             &mut |_, _| Ok(()),
         );
-        assert!(r.unwrap_err().contains("released"));
+        assert!(r.unwrap_err().contains("held input release records accepted"));
         assert!(held.is_empty());
         let release = &sent[1];
         assert_eq!(
@@ -1717,6 +1731,82 @@ mod tests {
             .is_err()
         );
         assert_eq!(calls, 0);
+    }
+
+    #[test]
+    fn blocked_release_is_not_reported_as_released() {
+        for release_accepted in [0, 1] {
+            let mut held = Held::default();
+            held.apply(&PlannedEvent::KeyDown { key: "shift".into() });
+            let mut sent = Vec::new();
+            let err = drive(
+                &[PlannedEvent::Unicode { text: "ab".into() }],
+                SCREEN,
+                &no_layout,
+                &mut held,
+                &mut |b| {
+                    sent.push(b.to_vec());
+                    if sent.len() == 1 { 1 } else { release_accepted }
+                },
+                &mut |_| {},
+                &mut |_, _| Ok(()),
+            )
+            .unwrap_err();
+            assert_eq!(sent.len(), 2, "only one release attempt, no further typing");
+            assert_eq!(sent[1].len(), 2, "half-typed key and held shift");
+            assert!(err.contains("input release could not be confirmed"), "{err}");
+            assert!(!err.contains("held keys released"), "{err}");
+            assert!(held.is_empty(), "do not retry releases after the failure");
+        }
+    }
+
+    #[test]
+    fn a_blocked_release_after_takeover_preserves_the_stop_and_reports_uncertainty() {
+        let mut held = Held::default();
+        let mut sent = Vec::new();
+        let err = drive(
+            &[
+                PlannedEvent::KeyDown { key: "shift".into() },
+                PlannedEvent::Unicode { text: "ab".into() },
+            ],
+            SCREEN,
+            &no_layout,
+            &mut held,
+            &mut |b| {
+                sent.push(b.to_vec());
+                if sent.len() == 1 { b.len() } else { 0 }
+            },
+            &mut |_| {},
+            &mut |_, _| Err("interrupted: user input while typing".into()),
+        )
+        .unwrap_err();
+        assert_eq!(sent.len(), 2, "release attempted once, no more typing");
+        assert_eq!(sent[1].len(), 1);
+        assert!(err.starts_with("interrupted: user input while typing"), "{err}");
+        assert!(err.contains("input release could not be confirmed"), "{err}");
+        assert!(held.is_empty());
+    }
+
+    #[test]
+    fn a_rejected_first_record_has_no_held_input_to_release() {
+        let mut held = Held::default();
+        let mut calls = 0;
+        let err = drive(
+            &[PlannedEvent::KeyDown { key: "shift".into() }],
+            SCREEN,
+            &no_layout,
+            &mut held,
+            &mut |_| {
+                calls += 1;
+                0
+            },
+            &mut |_| {},
+            &mut |_, _| Ok(()),
+        )
+        .unwrap_err();
+        assert_eq!(calls, 1);
+        assert!(err.contains("no held input to release"), "{err}");
+        assert!(held.is_empty());
     }
 
     #[test]
