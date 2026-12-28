@@ -90,3 +90,21 @@ def test_code_fences_and_flush():
     out = parse_all(text)
     assert [c.verb for c in out] == ["click", "press", "done"]
     assert [c.index for c in out] == [0, 1, 2]
+
+
+def test_quoted_type_preserves_literal_smart_punctuation():
+    for line in ('type "a’b “c”"', 'write: "a’b “c”"', 'Type("a’b “c”")'):
+        parsed = cmd(line)
+        assert parsed.args["text"] == 'a’b “c”'
+        assert cmd(parsed.raw).args["text"] == 'a’b “c”'
+    assert cmd('type “a’b”').raw == 'type "a’b"'
+    assert cmd('type “a’b”').args["text"] == 'a’b'
+    assert cmd("type ‘a“b”’").args["text"] == 'a“b”'
+    for line in ('type “half', 'type ‘half', 'type "half’', r'type “half\”'):
+        assert isinstance(parse_line(line), Rejected)
+
+
+def test_quoted_element_type_preserves_literal_smart_punctuation():
+    parsed = cmd('type #1 "a’b “c”"', elements={1: {"role": "AXTextField"}})
+    assert parsed.args["text"] == 'a’b “c”'
+    assert parsed.raw == 'type #1 "a’b “c”"'

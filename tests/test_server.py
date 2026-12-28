@@ -174,6 +174,33 @@ def test_confirmations_off_never_asks():
     asyncio.run(run())
 
 
+def test_quoted_type_preserves_text_checked_by_gate_and_sent_over_wire(monkeypatch):
+    # The actual gate and WireSink run in the dry-run protocol fixture; the
+    # text is synthetic and the fixture acknowledges without desktop input.
+    seen = []
+    original = WireGate.assess
+
+    async def check(self, command, *args, **kwargs):
+        if command.verb == "type":
+            seen.append(command.args["text"])
+        return await original(self, command, *args, **kwargs)
+
+    monkeypatch.setattr(WireGate, "assess", check)
+
+    async def run():
+        async with client() as (ws, s):
+            work = asyncio.create_task(s.call("act", lines=['type “a’b”']))
+            command = (await until(ws, "computer.commands"))["cmds"][0]
+            await ack(ws, command)
+            assert "ok" in (await work)[0]
+            assert command["mode"] == "dry-run"
+            assert command["line"] == 'type "a’b"'
+            assert parse_line(command["line"]).args["text"] == "a’b"
+            assert seen == ["a’b"]
+
+    asyncio.run(run())
+
+
 def test_consent_confirmation_and_revocation(monkeypatch):
     as_brain_host(monkeypatch, "macos")
 

@@ -267,12 +267,29 @@ def _unterminated_quote(text: str) -> bool:
 
 
 def _clean(line: str) -> str:
-    s = line.translate(_SMART).strip()
+    s = line.strip()
     s = _PREFIX.sub("", s, count=1)
     s = s.rstrip("`").strip()
     # click(10, 20) / click 10,20 -> click 10 20
     s = re.sub(r"^([A-Za-z_]+)\((.*)\)\s*;?$", r"\1 \2", s)
-    return s
+    # Quoted typing is literal text. Normalize a pair of smart *delimiters*
+    # for the wire parser, but never translate punctuation inside the payload.
+    # Other and malformed forms retain the existing lenient normalization and
+    # rejection rules (in particular, a truncated quoted line still fails).
+    m = re.match(r"(?:type|write)\b\s*(?:#\d{1,6}\b\s*)?(?::\s*)?", s, re.IGNORECASE)
+    if m:
+        payload = s[m.end():]
+        if len(payload) >= 2:
+            first, last = payload[0], payload[-1]
+            if first == last and first in "\"'":
+                return s
+            if first in "“”„‘’" and last in "“”„‘’" and first.translate(_SMART) == last.translate(_SMART):
+                quoted = first.translate(_SMART) + payload[1:-1] + last.translate(_SMART)
+                # Do not treat an escaped last delimiter as an outer quote.
+                tail = payload[:-1]
+                if (len(tail) - len(tail.rstrip("\\"))) % 2 == 0:
+                    return s[:m.end()] + quoted
+    return s.translate(_SMART)
 
 
 def _nums(tokens: list[str], n: int) -> list[int] | None:
