@@ -183,3 +183,72 @@ def test_malformed_acknowledgement_is_unknown_even_on_fast_path(monkeypatch, rep
     assert posted == ["click 10 10"]
     assert out == [f"click 10 10 ({UNKNOWN})"]
     assert acted == []
+
+
+@pytest.mark.parametrize("at", [True, False, float("nan"), float("inf"), -float("inf"), 10**400, -10**400])
+def test_invalid_ack_clock_does_not_erase_acknowledged_action(at):
+    import json
+    from freefall.server.dispatch import WireSink
+
+    async def run():
+        async with session() as s:
+            frame = s.ring.newest()
+            frame.meta["client_ts"] = 4.0
+            posted = counting(s, {"ok": True, "at": at})
+            cmd = parse_line("click 10 10", width=64, height=40)
+            s.cmd_id = "c_000000000001"
+            result = await WireSink(s).execute(cmd, frame)
+            assert result.error is None
+            assert result.posted_client_t is None
+            assert posted == ["click 10 10"]
+            assert len(s.acted) == len(s.action_times) == 1
+            assert s.action_times[0]["posted_t"] is None
+            json.dumps(list(s.action_times), allow_nan=False)
+
+    asyncio.run(run())
+
+
+def test_valid_ack_clock_still_records_action_timing():
+    from freefall.server.dispatch import WireSink
+
+    async def run():
+        async with session() as s:
+            frame = s.ring.newest()
+            frame.meta["client_ts"] = 4.0
+            posted = counting(s, {"ok": True, "at": 4.5})
+            cmd = parse_line("click 10 10", width=64, height=40)
+            s.cmd_id = "c_000000000001"
+            result = await WireSink(s).execute(cmd, frame)
+            assert result.error is None
+            assert result.posted_client_t == 4.5
+            assert posted == ["click 10 10"]
+            assert len(s.acted) == len(s.action_times) == 1
+            assert s.action_times[0]["posted_t"] == pytest.approx(frame.t + 0.5)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("at", [None, "4.5", {}, [], 10**400])
+def test_malformed_optional_clock_through_act_call(at):
+    async def run():
+        async with session() as s:
+            s.ring.newest().meta["client_ts"] = 4.0
+            posted = counting(s, {"ok": True, "at": at})
+            out = await s.call("act", lines=["click 10 10"])
+            assert posted == ["click 10 10"]
+            assert len(s.acted) == len(s.action_times) == 1
+            assert s.action_times[0]["posted_t"] is None
+            assert out == ["click 10 10 (ok)"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("at, frame_t, client_ts", [
+    (4.5, 10.0, True), (4.5, 10.0, float("nan")), (4.5, 10.0, 10**400),
+    (4.5, 10**400, 4.0), (1e308, 1e308, 0.0),
+])
+def test_clock_conversion_bad_frame_or_overflow(at, frame_t, client_ts):
+    from freefall.server.dispatch import client_to_session
+
+    frame = Frame(b"", 1, 1, frame_t, meta={"client_ts": client_ts})
+    assert client_to_session(at, frame) is None

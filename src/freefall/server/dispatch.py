@@ -883,6 +883,7 @@ class WireSink(Executor):
             return ExecResult(cmd, error=NO_ACKNOWLEDGEMENT)
         if reply["ok"] is False:
             return ExecResult(cmd, error=reply.get("error") or "refused by the app")
+        client_t = finite_clock(reply.get("at"))
         if cmd.verb in MUTATING:
             acked = s.clock.now()
             s.acted.append((acked, cmd.verb, cmd.raw))
@@ -891,7 +892,7 @@ class WireSink(Executor):
                     line=cmd.raw,
                     frame_t=frame.t,
                     decided_t=decided,
-                    posted_t=client_to_session(reply.get("at"), s.ring.newest()),
+                    posted_t=client_to_session(client_t, s.ring.newest()),
                     acked_t=acked,
                 )
             )
@@ -901,10 +902,6 @@ class WireSink(Executor):
             await s.emit("say", text=CLIPBOARD_NOTICE)
         if cmd.verb == "scroll":  # "again" / "a little more" repeat it (instant.py)
             s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
-        at = reply.get("at")
-        client_t = (
-            float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at) else None
-        )
         result = ExecResult(cmd, posted_t=s.clock.now(), posted_client_t=client_t)
         observed = reply.get("observed")
         if cmd.verb == "open" and isinstance(observed, dict) and observed.get("open") in OPEN_KINDS:
@@ -1037,14 +1034,27 @@ def posted_nothing(error, cmd, session):
     return held_back(error, session, None) or bool(covered(error, cmd, session) or recoverable(error, session.mode))
 
 
+def finite_clock(value):
+    """Optional wire timing metadata, never an acknowledgement requirement."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        value = float(value)
+    except OverflowError:
+        return None
+    return value if math.isfinite(value) else None
+
+
 def client_to_session(at, frame):
     """A client-clock time on the session clock, offset by the newest frame
     (its client timestamp vs when it reached the brain; on loopback the
     upload time, a few ms, is the error). None without both."""
-    client_ts = frame.meta.get("client_ts") if frame is not None else None
-    if not isinstance(at, (int, float)) or not isinstance(client_ts, (int, float)):
+    client_ts = finite_clock(frame.meta.get("client_ts")) if frame is not None else None
+    at = finite_clock(at)
+    received_t = finite_clock(frame.t) if frame is not None else None
+    if at is None or client_ts is None or received_t is None:
         return None
-    return at + (frame.t - client_ts)
+    return finite_clock(at + (received_t - client_ts))
 
 
 class SessionBrain(Brain):
