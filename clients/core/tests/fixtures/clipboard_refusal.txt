@@ -1,0 +1,4 @@
+press ctrl+c
+press ctrl+v
+press ctrl+v
+done "copied and pasted"

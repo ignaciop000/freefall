@@ -53,6 +53,10 @@ fn brain() -> Option<FakeBrain> {
 
 /// The fake brain, started with `token` as its owner token (as a launcher does).
 fn brain_with_token(token: Option<&str>) -> Option<FakeBrain> {
+    brain_with_fixture(token, None)
+}
+
+fn brain_with_fixture(token: Option<&str>, clipboard: Option<&str>) -> Option<FakeBrain> {
     let Ok(python) = std::env::var("FREEFALL_PYTHON") else {
         eprintln!("skipped: set FREEFALL_PYTHON to a Python with the brain installed");
         return None;
@@ -60,10 +64,18 @@ fn brain_with_token(token: Option<&str>) -> Option<FakeBrain> {
     let root = repo();
     let data = root.join(".scratch/fake-brain");
     std::fs::create_dir_all(&data).unwrap();
-    let mut child = Command::new(python)
-        .arg(root.join("clients/scripts/fake_brain.py"))
-        .arg("--data-dir")
-        .arg(&data)
+    let mut command = Command::new(python);
+    if let Some(scenario) = clipboard {
+        command
+            .arg(root.join("clients/core/tests/fixtures/clipboard_brain.py"))
+            .arg(scenario);
+    } else {
+        command
+            .arg(root.join("clients/scripts/fake_brain.py"))
+            .arg("--data-dir")
+            .arg(&data);
+    }
+    let mut child = command
         .current_dir(&root)
         .env_remove("OPENAI_API_KEY")
         .env_remove("ANTHROPIC_API_KEY")
@@ -394,4 +406,157 @@ fn a_brain_this_launch_did_not_start_is_named_unverified() {
             .any(|l| l == &format!("{} at {}", freefall_client_core::runner::NOT_VERIFIED, b.url)),
         "{out:?}"
     );
+}
+
+/// Real brain and Rust client; the only clipboard operations are planned
+/// keyboard events in fake memory. A target refusal must stop the rest of
+/// the scripted turn, including its duplicate paste and completion claim.
+/// A model stream truncated after copy must not replay the copy or paste.
+#[test]
+fn clipboard_refusal_or_model_disconnect_never_posts_paste_or_reports_done() {
+    use freefall_client_core::backend::Input;
+    use freefall_client_core::plan::PlannedEvent;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    struct RefusingClipboard {
+        inner: Box<dyn Input>,
+        refuse: &'static str,
+        attempts: Rc<RefCell<Vec<String>>>,
+    }
+    impl Input for RefusingClipboard {
+        fn name(&self) -> &'static str {
+            self.inner.name()
+        }
+        fn post(
+            &mut self,
+            events: &[PlannedEvent],
+            mode: Mode,
+            target: Option<TargetBinding>,
+        ) -> Result<&'static str, String> {
+            assert_eq!(mode, Mode::Drive);
+            assert_eq!(target, Some(APP));
+            for event in events {
+                if let PlannedEvent::KeyDown { key } = event
+                    && matches!(key.as_str(), "c" | "v")
+                {
+                    self.attempts.borrow_mut().push(key.clone());
+                    if key == self.refuse {
+                        return Err("off_target_window: the target app is not in front".into());
+                    }
+                }
+            }
+            self.inner.post(events, mode, target)
+        }
+        fn held(&self) -> Vec<String> {
+            self.inner.held()
+        }
+        fn release_all(&mut self) -> Result<Vec<String>, String> {
+            self.inner.release_all()
+        }
+    }
+
+    for refuse in ["c", "v", "disconnect"] {
+        let token = freefall_client_core::owner::random_hex().unwrap();
+        let Some(mut b) = brain_with_fixture(Some(&token), Some(refuse)) else {
+            return;
+        };
+        let (mut backends, h) = fakes::backends(Some(APP));
+        h.tree.borrow_mut().push(AxNode {
+            role: "field".into(),
+            title: Some("Synthetic source and destination".into()),
+            focused: true,
+            enabled: true,
+            owner: Some(APP),
+            rect: [540, 340, 200, 40],
+            ..Default::default()
+        });
+        let attempts = Rc::new(RefCell::new(Vec::new()));
+        backends.input = Box::new(RefusingClipboard {
+            inner: backends.input,
+            refuse,
+            attempts: attempts.clone(),
+        });
+        let mut cfg = ClientConfig::new("freefall-windows/0.1");
+        cfg.mode = Mode::Drive;
+        cfg.drive_consent = true;
+        cfg.owner_token = Some(token);
+        *h.front.borrow_mut() = Some(APP);
+        cfg.scope = CaptureScope::Private {
+            display: 1,
+            binding: APP,
+            name: "FixtureApp".into(),
+        };
+        let t = WsTransport::connect(&b.url, Duration::from_secs(5)).unwrap();
+        let mut c = Client::new(cfg, t, backends);
+        let created = c.start(Duration::from_secs(5)).unwrap();
+        assert_eq!(created.provider.as_deref(), Some("openai-compatible:fixture-vision"));
+        assert_eq!(created.decider.as_deref(), Some("local"));
+        assert_eq!(created.screen_local, Some(true));
+        assert!(c.capture_once().unwrap());
+        c.send_text("Copy the synthetic text and paste it into the fixture")
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut last = Instant::now();
+        let terminal = loop {
+            assert!(Instant::now() < deadline, "no terminal: {:?} {:?}", c.results, c.log);
+            if let Some(BrainEvent::TaskUpdated(t)) = c.pump(Duration::from_millis(100)).unwrap()
+                && matches!(t.state.as_str(), "done" | "stopped" | "error")
+            {
+                break t;
+            }
+            if last.elapsed() > Duration::from_millis(500) {
+                c.capture_once().unwrap();
+                last = Instant::now();
+            }
+        };
+        assert_eq!(terminal.state, "stopped", "{terminal:?}");
+        assert_eq!(terminal.origin.as_deref(), Some("user"));
+        // Private Drive does not advertise task.outcome yet; the
+        // existing state is authoritative, and no completion is invented.
+        assert!(terminal.outcome.is_none());
+        let quiet_until = Instant::now() + Duration::from_millis(200);
+        while Instant::now() < quiet_until {
+            c.pump(Duration::from_millis(50)).unwrap();
+        }
+        let expected = if refuse == "v" { vec!["c", "v"] } else { vec!["c"] };
+        assert_eq!(*attempts.borrow(), expected);
+        let posted: Vec<_> = h
+            .posted
+            .borrow()
+            .iter()
+            .filter_map(|(_, e)| match e {
+                PlannedEvent::KeyDown { key } if matches!(key.as_str(), "c" | "v") => Some(key.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(posted, if refuse == "c" { vec![] } else { vec!["c"] });
+        if refuse == "disconnect" {
+            assert!(c.results.iter().all(|r| r.ok), "{:?}", c.results);
+            assert!(c.log.iter().any(|line| line.starts_with("brain error")), "{:?}", c.log);
+        } else {
+            assert!(
+                c.results
+                    .iter()
+                    .any(|r| !r.ok && r.error.as_deref() == Some("off_target_window: the target app is not in front")),
+                "{:?}",
+                c.results
+            );
+        }
+        assert!(!c.said.iter().any(|s| s.contains("copied and pasted")), "{:?}", c.said);
+        assert!(h.held.borrow().names().is_empty());
+        // Graceful fixture shutdown must assert its one HTTP model request;
+        // do not let Drop silently ignore a child failure.
+        drop(c);
+        drop(b.child.stdin.take());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(status) = b.child.try_wait().unwrap() {
+                assert!(status.success(), "clipboard brain: {status}");
+                break;
+            }
+            assert!(Instant::now() < deadline, "clipboard brain did not exit");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
 }
