@@ -102,5 +102,77 @@ class WindowsReportTests(unittest.TestCase):
         self.assertEqual(1, r["valid_rows"])
 
 
+
+def test_synthetic_local_model_pilot_cli_feeds_report(tmp_path):
+    """Real producer CLI -> JSONL -> report CLI; no model or OS input."""
+    import os
+    import math
+
+    producer = PATH.with_name("bench_windows_fixture.py")
+    env = dict(os.environ, FREEFALL_OPENAI_COMPATIBLE_BASE_URL="http://127.0.0.1:1/v1",
+               OPENAI_COMPATIBLE_API_KEY="synthetic-do-not-use")
+    pilot = subprocess.run([sys.executable, str(producer), "--runs", "3"], env=env,
+                           cwd=tmp_path, capture_output=True, timeout=60)
+    assert pilot.returncode == 0, pilot.stderr.decode(errors="replace")
+    assert b"synthetic-do-not-use" not in pilot.stdout + pilot.stderr
+    rows = [json.loads(line) for line in pilot.stdout.splitlines()]
+    assert len(rows) == 9 and len({r["run_id"] for r in rows}) == 9
+    assert {r["scenario"] for r in rows} == {"W07", "W13", "W20"}
+    for r in rows:
+        assert r["mode"] == "stub" and r["outcome"] == "pass"
+        assert r["model_pair"] == ["fixture-sse-vision", "local"]
+        assert 0 <= r["first_feedback_ms"] <= r["first_action_ms"] <= r["task_ms"]
+        assert math.isfinite(r["task_ms"])
+        assert r["stop_to_last_action_ms"] is None
+        assert r["unintended_inputs"] == r["duplicate_irreversible_actions"] == 0
+
+    summary = subprocess.run([sys.executable, str(PATH), "-"], input=pilot.stdout,
+                             cwd=tmp_path, capture_output=True, timeout=10)
+    assert summary.returncode == 0, summary.stderr.decode(errors="replace")
+    result = json.loads(summary.stdout)
+    assert result["valid_rows"] == 9 and result["invalid_rows"] == 0
+    assert result["outcomes"]["pass"] == 9 and not result["method"]["release_gate"]
+    assert len(result["groups"]) == 3 and len(result["coverage_by_pair_mode"]) == 1
+    for group in result["groups"]:
+        assert group["mode"] == "stub" and group["n"] == 3
+        metrics = group["metrics"]
+        samples = sorted(r["task_ms"] for r in rows if r["scenario"] == group["scenario"])
+        assert metrics["task_ms"] == {"n": 3, "p50": samples[1], "p95": samples[-1]}
+        assert metrics["stop_to_last_action_ms"] == {"n": 0, "p50": None, "p95": None}
+    assert b"fixture-sse-vision" not in summary.stdout
+    for r in rows:
+        assert r["run_id"].encode() not in summary.stdout
+    assert not any(tmp_path.iterdir()), "pilot must not leave data in its launch directory"
+
+
+
+def test_fixture_blocked_listener_and_disconnect_diagnostic(monkeypatch, tmp_path):
+    import asyncio
+    import os
+
+    producer = PATH.with_name("bench_windows_fixture.py")
+    fixture_spec = importlib.util.spec_from_file_location("bench_windows_fixture", producer)
+    fixture = importlib.util.module_from_spec(fixture_spec)
+    fixture_spec.loader.exec_module(fixture)
+
+    async def blocked(*args, **kwargs):
+        raise OSError("private fixture failure")
+
+    monkeypatch.setattr(fixture.asyncio, "start_server", blocked)
+    monkeypatch.setenv(fixture.TOKEN_ENV, "http://127.0.0.1:1/v1")
+    r = asyncio.run(fixture.pilot("W20", tmp_path))
+    assert r["outcome"] == "blocked" and r["reason"] == "loopback listener unavailable"
+    assert all(r[k] is None for k in mod.METRICS)
+    assert report(r)["valid_rows"] == 1
+    assert os.environ[fixture.TOKEN_ENV] == "http://127.0.0.1:1/v1"
+    assert "private" not in json.dumps(r)
+
+    truncated = {"code": "error", "message": "RemoteProtocolError: peer closed without complete message body"}
+    assert fixture.expected_disconnect_error(truncated)
+    assert not fixture.expected_disconnect_error({"code": "bad_event", "message": truncated["message"]})
+    assert not fixture.expected_disconnect_error({"code": "error", "message": "unrelated failure"})
+    assert not fixture.expected_disconnect_error({"code": "error", "message": None})
+
+
 if __name__ == "__main__":
     unittest.main()
