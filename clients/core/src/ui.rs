@@ -179,10 +179,10 @@ impl Ui {
         std::thread::spawn(move || {
             for line in std::io::stdin().lock().lines() {
                 let Ok(line) = line else { break };
-                if let Some(reply) = parse_reply(&line)
-                    && send.send(reply).is_err()
-                {
-                    return;
+                if let Some(reply) = parse_reply(&line) {
+                    if send.send(reply).is_err() {
+                        return;
+                    }
                 }
             }
             let _ = send.send(Reply::Stop); // the window is gone

@@ -38,11 +38,10 @@ pub fn names(pid: u32) -> Vec<String> {
     if let Ok(comm) = std::fs::read_to_string(format!("/proc/{pid}/comm")) {
         out.push(comm.trim().to_string());
     }
-    if let Ok(exe) = std::fs::read_link(format!("/proc/{pid}/exe"))
-        && let Some(name) = exe_name(&exe.to_string_lossy())
-        && !out.contains(&name)
-    {
-        out.push(name);
+    if let Ok(exe) = std::fs::read_link(format!("/proc/{pid}/exe")) {
+        if let Some(name) = exe_name(&exe.to_string_lossy()).filter(|name| !out.contains(name)) {
+            out.push(name);
+        }
     }
     out.retain(|n| !n.is_empty());
     out

@@ -204,10 +204,10 @@ impl FrameSlot {
 
     /// Record why a buffer was skipped.
     pub fn skip(&self, why: Skip) {
-        if let Ok(mut s) = self.state.lock()
-            && s.error.is_none()
-        {
-            s.skipped = Some(why);
+        if let Ok(mut s) = self.state.lock() {
+            if s.error.is_none() {
+                s.skipped = Some(why);
+            }
         }
     }
 

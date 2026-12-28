@@ -71,8 +71,10 @@ pub fn keysym(key: &str) -> Result<u32, String> {
     if let Some((_, sym)) = NAMED.iter().find(|(n, _)| *n == k) {
         return Ok(*sym);
     }
-    if let Some(n) = k.strip_prefix('f').and_then(|n| n.parse::<u32>().ok())
-        && (1..=12).contains(&n)
+    if let Some(n) = k
+        .strip_prefix('f')
+        .and_then(|n| n.parse::<u32>().ok())
+        .filter(|n| (1..=12).contains(n))
     {
         return Ok(0xffbe + n - 1);
     }

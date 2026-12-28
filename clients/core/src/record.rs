@@ -109,8 +109,10 @@ impl Record {
         }
         let ends = event["ev"] == "end";
         self.line(event);
-        if ends && let Some(dir) = self.images.parent() {
-            let _ = crate::diary::update(dir, None);
+        if ends {
+            if let Some(dir) = self.images.parent() {
+                let _ = crate::diary::update(dir, None);
+            }
         }
     }
 

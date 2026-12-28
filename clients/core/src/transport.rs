@@ -271,9 +271,7 @@ impl WsTransport {
 /// A write that timed out means the brain is not reading: say so, rather
 /// than the bare OS error, and end the session instead of hanging.
 fn send_error(e: tungstenite::Error) -> String {
-    if let tungstenite::Error::Io(io) = &e
-        && matches!(io.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)
-    {
+    if matches!(&e, tungstenite::Error::Io(io) if matches!(io.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)) {
         return "the brain stopped reading (write timed out)".into();
     }
     e.to_string()

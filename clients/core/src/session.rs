@@ -354,11 +354,12 @@ impl<T: Transport> Client<T> {
         }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
-        if self.cfg.platform.as_deref() == Some("windows")
-            && let CaptureScope::Private { display, .. } = self.cfg.scope
-            && let Some(index) = displays.iter().position(|d| d.id == display)
-        {
-            displays[..=index].rotate_right(1);
+        if self.cfg.platform.as_deref() == Some("windows") {
+            if let CaptureScope::Private { display, .. } = self.cfg.scope {
+                if let Some(index) = displays.iter().position(|d| d.id == display) {
+                    displays[..=index].rotate_right(1);
+                }
+            }
         }
         let mut create = SessionCreate {
             client: self.cfg.client_name.clone(),
@@ -514,21 +515,21 @@ impl<T: Transport> Client<T> {
     fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
         let tree = self.b.ax.tree(target, region, size)?;
         let (elements, truncated) = privacy::element_table(&tree, target, size);
-        if self.last_table.as_ref() == Some(&(elements.clone(), size))
-            && let Some((table, _)) = self.tables.back()
-        {
-            let table = table.clone();
-            return self.send(
-                ev::AX_ELEMENTS,
-                &AxElements {
-                    table,
-                    frame_seq: seq,
-                    frame: size,
-                    elements: None,
-                    truncated: None,
-                    unchanged: Some(true),
-                },
-            );
+        if self.last_table.as_ref() == Some(&(elements.clone(), size)) {
+            if let Some((table, _)) = self.tables.back() {
+                let table = table.clone();
+                return self.send(
+                    ev::AX_ELEMENTS,
+                    &AxElements {
+                        table,
+                        frame_seq: seq,
+                        frame: size,
+                        elements: None,
+                        truncated: None,
+                        unchanged: Some(true),
+                    },
+                );
+            }
         }
         self.table_serial += 1;
         let table = format!("t{}", self.table_serial);
@@ -739,14 +740,14 @@ impl<T: Transport> Client<T> {
             if self.settling() {
                 break;
             }
-            if let Ok(Line::Wait { ms }) = lines::parse(&c.line)
-                && !self.stopped
-            {
-                let now = Instant::now();
-                if now < *self.wake.get_or_insert(now + Duration::from_millis(ms)) {
-                    break;
+            if !self.stopped {
+                if let Ok(Line::Wait { ms }) = lines::parse(&c.line) {
+                    let now = Instant::now();
+                    if now < *self.wake.get_or_insert(now + Duration::from_millis(ms)) {
+                        break;
+                    }
+                    self.wake = None;
                 }
-                self.wake = None;
             }
             (self.settle, self.hand) = (None, None);
             let result = self.execute(&c);
@@ -885,15 +886,18 @@ impl<T: Transport> Client<T> {
         }
         // Notepad opens with the user's last file: a task wrote its list over
         // one and saved it. Text the user has there is theirs to give.
-        if self.names_landings()
-            && into_focused_field(&line)
-            && let Some((document, filled)) = self.b.input.document()
-            && !self.own_documents.contains(&document)
-        {
-            if filled && c.confirmed != Some(true) {
-                return Err(FILLED_DOCUMENT.into());
+        if self.names_landings() && into_focused_field(&line) {
+            if let Some((document, filled)) = self
+                .b
+                .input
+                .document()
+                .filter(|(document, _)| !self.own_documents.contains(document))
+            {
+                if filled && c.confirmed != Some(true) {
+                    return Err(FILLED_DOCUMENT.into());
+                }
+                self.own_documents.push(document);
             }
-            self.own_documents.push(document);
         }
         let via = self.post(&c.cmd_id, &events, target)?;
         match line {
@@ -922,12 +926,13 @@ impl<T: Transport> Client<T> {
             if self.cfg.platform.as_deref() == Some("windows")
                 && self.cfg.mode == Mode::Background
                 && e == "off_target_window"
-                && let Some(hint) = refusal_hint(events)
             {
-                self.refusals.push(InputRefusal {
-                    cmd_id: cmd_id.to_string(),
-                    hint,
-                });
+                if let Some(hint) = refusal_hint(events) {
+                    self.refusals.push(InputRefusal {
+                        cmd_id: cmd_id.to_string(),
+                        hint,
+                    });
+                }
             }
         })
     }
@@ -1170,18 +1175,20 @@ impl<T: Transport> Client<T> {
         // Focus moves to this element (or stays where it was if acting fails).
         self.clicked = None;
         let secure = current.role == privacy::SECURE_ROLE;
-        if secure && let AxAction::Insert(text) = &action {
-            // Never typed into without the user's yes on this line. With it:
-            // AX focus, then the keys (a password field's value is never read
-            // or set through accessibility).
-            if c.confirmed != Some(true) {
-                return Err(privacy::SECURE_FIELD.into());
+        if secure {
+            if let AxAction::Insert(text) = &action {
+                // Never typed into without the user's yes on this line. With it:
+                // AX focus, then the keys (a password field's value is never read
+                // or set through accessibility).
+                if c.confirmed != Some(true) {
+                    return Err(privacy::SECURE_FIELD.into());
+                }
+                self.b.ax.act(target, &current, &AxAction::Focus)?;
+                self.secure_focus = true;
+                let events = plan::plan(&Line::Type { text: text.clone() }, &m)?;
+                let via = self.post(&c.cmd_id, &events, Some(target))?;
+                return Ok(json!({ "via": via, "element": read_back }));
             }
-            self.b.ax.act(target, &current, &AxAction::Focus)?;
-            self.secure_focus = true;
-            let events = plan::plan(&Line::Type { text: text.clone() }, &m)?;
-            let via = self.post(&c.cmd_id, &events, Some(target))?;
-            return Ok(json!({ "via": via, "element": read_back }));
         }
         let via = self.b.ax.act(target, &current, &action)?;
         self.secure_focus = secure;
@@ -1196,15 +1203,13 @@ impl<T: Transport> Client<T> {
     /// guide mode (the user keeps working elsewhere there). Esc twice applies
     /// in every mode. Both let go of whatever the agent holds.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
-        if e.kind == safety::UserEventKind::MouseMove
-            && e.tag != safety::EVENT_TAG
-            && let Some(hand) = self.hand
-            && Instant::now() < hand
-        {
-            // The hand that just clicked Yes; nothing runs until it is still.
-            let still = (Instant::now() + STILL).min(hand);
-            self.settle = self.settle.max(Some(still));
-            return Ok(Decision::Ignore);
+        if e.kind == safety::UserEventKind::MouseMove && e.tag != safety::EVENT_TAG {
+            if let Some(hand) = self.hand.filter(|hand| Instant::now() < *hand) {
+                // The hand that just clicked Yes; nothing runs until it is still.
+                let still = (Instant::now() + STILL).min(hand);
+                self.settle = self.settle.max(Some(still));
+                return Ok(Decision::Ignore);
+            }
         }
         let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
         let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());

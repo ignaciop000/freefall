@@ -114,10 +114,10 @@ pub fn release_with(
     held.clear();
     let mut first_err = None;
     for event in &events {
-        if let Err(err) = send(event)
-            && first_err.is_none()
-        {
-            first_err = Some(err);
+        if let Err(err) = send(event) {
+            if first_err.is_none() {
+                first_err = Some(err);
+            }
         }
     }
     match first_err {

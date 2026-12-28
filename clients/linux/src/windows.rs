@@ -222,9 +222,7 @@ impl PaintTracker {
     /// The listing saw the client area at `client`: a move or resize inside
     /// the frame means a new pixmap and a fresh wait.
     pub fn update_client(&mut self, frame: u32, client: [i32; 4]) {
-        if let Some(p) = self.frames.get_mut(&frame)
-            && p.client != client
-        {
+        if let Some(p) = self.frames.get_mut(&frame).filter(|p| p.client != client) {
             p.client = client;
             Self::reset(p);
         }

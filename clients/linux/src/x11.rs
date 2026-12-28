@@ -879,10 +879,11 @@ pub fn start_monitor(tx: Sender<monitor::Signal>) -> Result<(), String> {
                     }
                     _ => None,
                 };
-                if let Some((kind, detail, source)) = raw
-                    && let Some(u) = monitor::from_raw(kind, detail, source, &escape, &xtest, t)
-                    && tx.send(monitor::Signal::User(u)).is_err()
-                {
+                let Some((kind, detail, source)) = raw else { continue };
+                let Some(u) = monitor::from_raw(kind, detail, source, &escape, &xtest, t) else {
+                    continue;
+                };
+                if tx.send(monitor::Signal::User(u)).is_err() {
                     return; // the session ended
                 }
             }

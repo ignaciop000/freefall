@@ -176,10 +176,10 @@ impl Portal {
             self.start_once(private.is_some(), remote, token)
         })?;
         // A remembered window skips the picker: say which, and how to pick again.
-        if let (true, Some(s)) = (restored, &store)
-            && let Some(line) = restore::restored_line(&key, s)
-        {
-            println!("{line}");
+        if let (true, Some(s)) = (restored, &store) {
+            if let Some(line) = restore::restored_line(&key, s) {
+                println!("{line}");
+            }
         }
         Ok(session)
     }
@@ -368,10 +368,10 @@ fn parse_shortcuts(v: &Value) -> Vec<(String, String)> {
         let mut trigger = String::new();
         for (k, val) in props.iter() {
             let val = if let Value::Value(inner) = val { &**inner } else { val };
-            if let (Value::Str(k), Value::Str(t)) = (k, val)
-                && k.as_str() == "trigger_description"
-            {
-                trigger = t.to_string();
+            if let (Value::Str(k), Value::Str(t)) = (k, val) {
+                if k.as_str() == "trigger_description" {
+                    trigger = t.to_string();
+                }
             }
         }
         out.push((id.to_string(), trigger));
@@ -718,10 +718,10 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<String, Str
                 if handle != session {
                     continue;
                 }
-                if let Some(ev) = monitor::shortcut_activated(&id)
-                    && tx.send(ev).is_err()
-                {
-                    return;
+                if let Some(ev) = monitor::shortcut_activated(&id) {
+                    if tx.send(ev).is_err() {
+                        return;
+                    }
                 }
             }
         })
