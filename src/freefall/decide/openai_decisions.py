@@ -8,7 +8,7 @@ import httpx
 from ..providers._http import client
 from ..providers.openai_responses import image_part
 from .base import MalformedDecision
-from .structured import answers, levels, validate
+from .structured import answers, decision_json, levels, validate
 
 
 def question(q):
@@ -56,7 +56,7 @@ class OpenAIDecisions:
         # MalformedDecision makes the safety gate ask instead of dropping to
         # the offline check on a reply it could not read.
         try:
-            reply = response.json()
+            reply = decision_json(response.content)
         except ValueError:
             raise MalformedDecision("Decisions reply is not JSON") from None
         if not isinstance(reply, dict) or "answers" not in reply:

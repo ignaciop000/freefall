@@ -1,6 +1,7 @@
 """Portable JSON fallback and shared answer validation."""
 
 import json
+import math
 from time import perf_counter
 
 from ..providers.base import Message, Provider
@@ -39,10 +40,46 @@ def _field(row, key):
         raise MalformedDecision(f"Missing {key} in decision answer") from None
 
 
+def decision_json(raw):
+    """Decode an unambiguous decision reply before any adapter sees its fields."""
+
+    def unique(pairs):
+        obj = {}
+        for key, value in pairs:
+            if key in obj:
+                raise ValueError("duplicate JSON member")
+            obj[key] = value
+        return obj
+
+    def invalid_constant(_):
+        raise ValueError("invalid JSON constant")
+
+    def finite_float(value):
+        result = float(value)
+        if not math.isfinite(result):
+            raise ValueError("nonfinite JSON number")
+        return result
+
+    try:
+        return json.loads(raw, object_pairs_hook=unique, parse_constant=invalid_constant, parse_float=finite_float)
+    except (ValueError, TypeError, RecursionError):
+        raise MalformedDecision("Decision reply is not unambiguous JSON") from None
+
+
+def _unique_probabilities(pairs):
+    out = {}
+    for key, value in pairs:
+        key = str(key)
+        if key in out:
+            raise MalformedDecision("Duplicate decision probability key")
+        out[key] = value
+    return out
+
+
 def _rows(raw):
     """The answers list of a model reply, as a MalformedDecision when malformed."""
     try:
-        rows = json.loads(raw)["answers"]
+        rows = decision_json(raw)["answers"]
     except (ValueError, TypeError, KeyError, RecursionError):
         raise MalformedDecision("Decision reply is not a JSON answers object") from None
     if not isinstance(rows, list):
@@ -78,14 +115,14 @@ def answers(questions, rows, backend, start):
         if probs is not None:
             if isinstance(probs, list):
                 try:
-                    probs = {str(p["value"]): p["probability"] for p in probs}
+                    probs = _unique_probabilities((p["value"], p["probability"]) for p in probs)
                 except (KeyError, TypeError):
                     raise MalformedDecision("Invalid probabilities") from None
             if not isinstance(probs, dict):
                 raise MalformedDecision("Invalid probabilities")
             if q.kind == "choice" and set(probs) != set(q.options):
                 raise MalformedDecision("Invalid choice probabilities")
-            answer.probabilities = {str(k): number(v) for k, v in probs.items()}
+            answer.probabilities = {k: number(v) for k, v in _unique_probabilities(probs.items()).items()}
         if row.get("confidence") is not None:
             answer.confidence = number(row["confidence"])
         result.append(answer)

@@ -38,7 +38,7 @@ import httpx
 from ..providers._http import client
 from ..providers.base import ProviderError, parse_retry_after
 from .base import MalformedDecision
-from .structured import answers, levels, validate
+from .structured import answers, decision_json, levels, validate
 
 MODEL = "gemini-decision-2"
 MODELS = ("gemini-decision-2", "gemini-decision-1")
@@ -178,7 +178,7 @@ class GeminiDecider:
         if response.status_code >= 400:
             raise MalformedDecision(f"Gemini Decisions answered HTTP {response.status_code}")
         try:
-            reply = response.json()
+            reply = decision_json(response.content)
             result = answers(questions, rows(questions, reply), self.name, start)
         except (ValueError, TypeError, RecursionError):
             raise MalformedDecision("Gemini Decisions sent no usable answers") from None

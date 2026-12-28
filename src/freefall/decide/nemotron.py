@@ -21,7 +21,7 @@ from time import perf_counter
 from ..providers._http import client
 from .base import MalformedDecision
 from .jev import systemone_answers, systemone_questions
-from .structured import validate
+from .structured import decision_json, validate
 
 MODEL = "nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4"
 
@@ -50,7 +50,7 @@ class NemotronDecider:
         if response.status_code >= 400:
             raise MalformedDecision(f"Nemotron server answered HTTP {response.status_code}")
         try:
-            return systemone_answers(questions, response.json(), self.name, start)
+            return systemone_answers(questions, decision_json(response.content), self.name, start)
         except (ValueError, RecursionError):
             # JSONDecodeError is a ValueError; so is every shape check.
             raise MalformedDecision("Nemotron server sent no usable answers") from None

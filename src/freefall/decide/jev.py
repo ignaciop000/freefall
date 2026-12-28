@@ -15,7 +15,7 @@ import httpx
 
 from ..providers._http import client
 from .base import MalformedDecision
-from .structured import answers, levels, validate
+from .structured import answers, decision_json, levels, validate
 
 DECIDE_TIMEOUT = httpx.Timeout(30.0)  # as before, for every phase of the call
 
@@ -100,7 +100,7 @@ class JevDecider:
         )
         response.raise_for_status()
         try:
-            reply = response.json()
+            reply = decision_json(response.content)
         except ValueError:
             raise MalformedDecision("System One reply is not JSON") from None
         return systemone_answers(questions, reply, self.name, start)
