@@ -120,6 +120,20 @@ def test_doctor_checks_the_configured_ollama_model(monkeypatch, capsys, tmp_path
         assert "All good" in out
 
 
+@pytest.mark.parametrize("listed, missing", [("other:latest", True), ("fixture:latest", False)])
+def test_doctor_checks_ollama_model_in_mixed_model_list(monkeypatch, capsys, tmp_path, listed, missing):
+    rows = [None, {"id": " "}, {"id": 42}, {"id": listed}]
+    response = httpx.Response(200, json={"data": rows})
+    out = _doctor(monkeypatch, capsys, tmp_path, "ollama:fixture", _only("ollama", response))
+    assert "(1 models)" in out
+    if missing:
+        assert "All good" not in out
+        assert "Ollama did not list the configured model ollama:fixture" in out
+    else:
+        assert "All good" in out
+        assert "configured model not listed" not in out
+
+
 def test_doctor_fix_names_the_server_and_another_local_one(monkeypatch):
     _clear_keys(monkeypatch)
     fixes = doctor_fixes(ALL_OK, set(), {"lmstudio"}, Config(provider="ollama:llama3", decider="local"))

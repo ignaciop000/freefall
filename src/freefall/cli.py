@@ -357,10 +357,14 @@ def _local_server_status(r, url: str, *, ollama_model: str = "") -> str:
         return f"reachable at {url} (0 models)"
     if not isinstance(data, list):
         return f"unexpected response ({url})"
-    count = sum(1 for row in data if isinstance(row, dict) and isinstance(row.get("id"), str) and row["id"].strip())
-    status = f"reachable at {url} ({count} models)"
-    if ollama_model and data and all(isinstance(item, dict) and isinstance(item.get("id"), str) for item in data):
-        if _ollama_model_name(ollama_model) not in {_ollama_model_name(item["id"]) for item in data}:
+    model_ids = [
+        row["id"] for row in data if isinstance(row, dict) and isinstance(row.get("id"), str) and row["id"].strip()
+    ]
+    status = f"reachable at {url} ({len(model_ids)} models)"
+    # Use the same valid rows for both the count and the membership check.
+    # A malformed row must not hide a missing configured Ollama model.
+    if ollama_model and model_ids:
+        if _ollama_model_name(ollama_model) not in {_ollama_model_name(model_id) for model_id in model_ids}:
             status += OLLAMA_MODEL_NOT_LISTED
     return status
 
