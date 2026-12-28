@@ -220,5 +220,14 @@ client says another Freefall is running and to close it first, and exits 3.
 
 Dependencies are pinned exactly in `Cargo.toml` and fixed with checksums in
 `Cargo.lock`; build with `--locked`. Add one only pinned, with a reason.
-Linux: `x11rb` 0.13.2, `zbus` 5.13.2 (pure Rust), `jpeg-encoder` 0.6.1 (pure
+Linux: `x11rb` 0.13.2, `zbus` 5.19.1 (pure Rust), `jpeg-encoder` 0.6.1 (pure
 Rust, all OSes), `pipewire` 0.9.2 (optional, needs libpipewire-0.3 and clang).
+
+The Linux-only zbus pin 5.19.1 fixes [RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724)
+(D-Bus availability); its declared minimum Rust version is 1.87. This is a
+dependency floor, not a verified minimum for the entire client: both the old
+and updated locked clients fail on Rust 1.87 in the same existing shared-core
+`let`-chain expressions (E0658). Use the repository's pinned Rust 1.98.1 for
+building and testing. The Windows dependency pins and workspace declaration
+are unchanged; the optional PipeWire and native desktop E2E tests need their
+normal Linux test environment.
