@@ -293,6 +293,19 @@ class Drop
 </Window>";
 }
 
+// Pure admission rules for the bar's own presentation. The worker still
+// owns every input, consent and safety rule. Once Stop is requested, only
+// the terminal event may update the bar; a queued question cannot reopen it.
+static class BarProtocol
+{
+    public static bool CanHandle(bool stopping, string kind) { return !stopping || kind == "end"; }
+
+    public static bool CanReply(bool stopping, bool running, string id, bool approving, bool yesEnabled)
+    {
+        return !stopping && running && !string.IsNullOrEmpty(id) && (!approving || yesEnabled);
+    }
+}
+
 public class Bar : Application
 {
     const string Hint = "Ask Freefall to do something", ReplyHint = "Reply to Freefall";
@@ -484,8 +497,10 @@ public class Bar : Application
 
     void Handle(Dictionary<string, object> m)
     {
+        string ev = Str(m, "ev");
+        if (!BarProtocol.CanHandle(killAt != DateTime.MaxValue, ev)) return;
         string text = Str(m, "text");
-        switch (Str(m, "ev"))
+        switch (ev)
         {
             case "log": if (text.Trim().Length > 0) lastLog = text.Trim(); break;
             case "status": if (askId == null) step.Text = text; break;
@@ -526,7 +541,7 @@ public class Bar : Application
 
     void Reply(bool ok)
     {
-        if (askId == null || !Running || FromFreefall() || (ok && !yes.IsEnabled)) return;
+        if (!BarProtocol.CanReply(killAt != DateTime.MaxValue, Running, askId, ok, yes.IsEnabled) || FromFreefall()) return;
         run.Answer(askId, ok);
         refused = !ok && !askStep;
         askId = null;
@@ -537,15 +552,17 @@ public class Bar : Application
     void StopRun()
     {
         if (!Running || killAt != DateTime.MaxValue) return;
+        // Fence queued worker messages before changing the presentation.
+        // The worker stops by itself; this deadline is for one that hangs.
+        killAt = DateTime.Now.AddSeconds(4);
         stop.IsEnabled = false; step.Text = "Stopping"; askId = null; CloseAsk();
-        killAt = DateTime.Now.AddSeconds(4); // it stops by itself; this is for a client that hangs
         run.Stop();
     }
 
     void Tick()
     {
         // Not at once: a click meant for something else must not land on Yes.
-        yes.IsEnabled = askId != null && (DateTime.Now - askSince).TotalSeconds > 0.7;
+        yes.IsEnabled = killAt == DateTime.MaxValue && !string.IsNullOrEmpty(askId) && (DateTime.Now - askSince).TotalSeconds > 0.7;
         double left = askId == null || askEnds == DateTime.MaxValue ? 61 : (askEnds - DateTime.Now).TotalSeconds;
         askSecs.Text = left > 60 ? "" : Math.Ceiling(Math.Max(0, left)) + " s"; // half an hour in all: only the end is worth a count
         if (Running && DateTime.Now > killAt) Finish(false, "Stopped.");
