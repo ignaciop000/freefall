@@ -808,3 +808,71 @@ def test_live_without_a_key_keeps_the_socket_and_says_which_key(monkeypatch):
         "Live needs a Gemini API key: add one in Settings > Models (GEMINI_API_KEY), then turn Live on again"
     )
     assert on["on"] is True
+
+
+@pytest.mark.parametrize("outcome", ["needs_input", "completed", None, "no_history"])
+def test_bar_followup_history_never_authorizes_ambiguous_sensitive_click(monkeypatch, outcome):
+    """The prior request can constrain risk, but cannot approve an input."""
+    from test_instant import NoNetwork
+
+    as_brain_host(monkeypatch, "windows")
+    net = NoNetwork(monkeypatch)
+    planner = FakeProvider(script='click 5 5\ndone "fixture"\n')
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    prior = {"request": "Delete the synthetic fixture document", "result": "Which fixture?"}
+    if outcome is not None:
+        prior["outcome"] = outcome
+
+    async def run():
+        async with client("drive", platform="windows", drive_consent=True, only_sensitive=True,
+                          earlier=[] if outcome == "no_history" else [prior], capabilities=["task.outcome"]) as (ws, s):
+            assert s.owner and s.consent and s.only_sensitive
+            s.cfg.provider = "openai-compatible:fixture"
+            s.cfg.decider = "local"
+            await send(ws, "input.text.append", text="The blue one")
+            task = await until(ws, "task.updated", state="active")
+            # The fixture answers only synthetic AX metadata queries and
+            # deliberately cannot name the target of the proposed click.
+            async with asyncio.timeout(5):
+                while True:
+                    event = json.loads(await ws.recv())
+                    d = event["data"]
+                    if event["type"] == "computer.commands":
+                        # Control: with no sensitive history this opaque click
+                        # can be posted. The synthetic client never executes it.
+                        assert outcome == "no_history", event
+                        assert len(d["cmds"]) == 1 and d["cmds"][0]["line"] == "click 5 5"
+                        confirm_id = None
+                        break
+                    if event["type"] == "ax.query":
+                        await send(ws, "ax.result", query_id=d["query_id"], app="fixture", elements=[])
+                    elif event["type"] == "confirm.request":
+                        assert outcome != "no_history"
+                        assert d["summary"].startswith("click 5 5") and d["cmd_id"] == s.cmd_id
+                        confirm_id = d["confirm_id"]
+                        break
+            if confirm_id is not None:
+                assert s.expects_reply(confirm_id, "confirm.request")
+            assert len(planner.calls) == 1 and not s.acted
+            fence = s.answered_seq
+            # Stop is not approval; even a delayed yes is rejected after it.
+            await send(ws, "computer.input.nack", scope="escape", cmd_ids=[])
+            terminal = await until(ws, "task.updated", task_id=task["task_id"], state="stopped", outcome="stopped")
+            assert terminal["origin"] == "user"
+            if confirm_id is not None:
+                await send(ws, "confirm.reply", confirm_id=confirm_id, approved=True)
+            await send(ws, "bad")  # barrier: stale approval was consumed/ignored
+            # until() fails on any intervening computer.commands. Match the
+            # specific bad-event error, then a bounded quiet period.
+            await until(ws, "error", code="bad_event", message="Invalid event or busy session")
+            with pytest.raises(TimeoutError):
+                async with asyncio.timeout(0.2):
+                    while True:
+                        late = json.loads(await ws.recv())
+                        assert late["type"] != "computer.commands"
+            assert s.job.done() and not s.pending and not s.acted
+            assert s.answered_seq == fence and len(planner.calls) == 1
+
+    asyncio.run(run())
+    assert net.calls == []
