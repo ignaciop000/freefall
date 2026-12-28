@@ -6,8 +6,20 @@ Kept dependency-free so every module (and every provider adapter) can import it.
 from __future__ import annotations
 
 import base64
+import math
 from dataclasses import dataclass, field
 from typing import Any, Literal
+
+
+def finite_wire_number(value: Any) -> float | None:
+    """A numeric wire value representable as a finite float, never a bool."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        value = float(value)
+    except OverflowError:
+        return None
+    return value if math.isfinite(value) else None
 
 
 @dataclass

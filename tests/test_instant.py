@@ -717,3 +717,19 @@ def test_an_instant_command_skipped_before_post_is_not_done(monkeypatch, how, mo
             await s.close()
 
     asyncio.run(run())
+
+
+def test_bad_pointer_cannot_reuse_previous_click_location(monkeypatch):
+    NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("drive") as (ws, s):
+            # An earlier request's valid pointer must not survive bad metadata.
+            s.request_pointer = {"x": 110.0, "y": 60.0}
+            await send(ws, "input.text.append", text="click", pointer={"x": 10**400, "y": 60})
+            assert "pointer" in (await until(ws, "error", code="instant"))["message"]
+            await asyncio.wait_for(s.job, 1)
+            assert s.request_pointer is None
+            assert not s.acted and not s.action_times
+
+    asyncio.run(run())

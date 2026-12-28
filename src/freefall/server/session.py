@@ -35,7 +35,7 @@ from ..tasks import TaskStore, queue
 from ..typed_text import remember as remember_typed
 from ..typed_text import scrub as scrub_typed
 from ..elements import ElementStore, clean_element
-from ..types import Frame
+from ..types import Frame, finite_wire_number
 
 # The task path: the safety gate's rules, the planner loop, the speech and
 # model HTTP clients, image decoding. A session answers session.created
@@ -309,10 +309,10 @@ def _point(value):
     """A client-sent {x, y} in global points, or None."""
     if not isinstance(value, dict):
         return None
-    x, y = value.get("x"), value.get("y")
-    if type(x) not in (int, float) or type(y) not in (int, float) or not (math.isfinite(x) and math.isfinite(y)):
+    x, y = finite_wire_number(value.get("x")), finite_wire_number(value.get("y"))
+    if x is None or y is None:
         return None
-    return {"x": float(x), "y": float(y)}
+    return {"x": x, "y": y}
 
 
 def log(line: str) -> None:
@@ -1048,16 +1048,13 @@ class Session:
                         title = d.get("front_title")
                         if self.only_sensitive and isinstance(title, str) and title.strip():
                             f.meta["front_title"] = " ".join(title.split())[:200]
-                        cap = d.get("captured")
-                        ts = f.meta.get("client_ts")
-                        if (
-                            isinstance(cap, (int, float))
-                            and not isinstance(cap, bool)
-                            and math.isfinite(cap)
-                            and isinstance(ts, (int, float))
-                            and cap <= ts
-                        ):
-                            f.meta["captured"] = float(cap)
+                        raw_cap, raw_ts = d.get("captured"), f.meta.get("client_ts")
+                        cap = finite_wire_number(raw_cap)
+                        ts = finite_wire_number(raw_ts)
+                        # Compare original numeric values before float normalization
+                        # can round an integer just above the envelope timestamp.
+                        if cap is not None and ts is not None and raw_cap <= raw_ts:
+                            f.meta["captured"] = cap
                         # The JPEG comes first: until this arrives, _settle
                         # cannot tell whether the frame says when it was captured.
                         f.meta["meta_received"] = True

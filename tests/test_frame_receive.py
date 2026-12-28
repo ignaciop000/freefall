@@ -88,3 +88,49 @@ def test_dropped_jpeg_is_not_reused(session):
         session.media(packet(2, jpeg))
     assert decode.call_count == 1
     assert session.ring.newest().changed
+
+
+@pytest.mark.parametrize("captured", [10**400, -10**400], ids=["huge-positive", "huge-negative"])
+def test_unrepresentable_capture_time_does_not_break_frame_metadata(session, captured):
+    from freefall.capture.ring import shows_after
+
+    jpeg = encode_jpeg(Image.new("RGB", (32, 32)))
+    session.media(packet(2, jpeg))
+    frame = session.ring.newest()
+    meta = {"seq": 2, "display": 3, "changed_rect": [], "captured": captured}
+    asyncio.run(session.receive(json.dumps({"type": "media.frame.meta", "data": meta})))
+    assert frame.meta["meta_received"] is True
+    assert frame.meta["display"] == 3
+    assert "captured" not in frame.meta
+    # Even a later arrival cannot count as post-action when its envelope is earlier.
+    assert not shows_after(frame, frame.t - 0.1, 0.75)
+
+
+@pytest.mark.parametrize("bad", [10**400, -10**400], ids=["huge-positive", "huge-negative"])
+def test_ring_ignores_unrepresentable_clock_metadata(bad):
+    from freefall.capture.ring import shows_after
+    from freefall.types import Frame
+
+    frame = Frame(b"", 1, 1, 11.0, meta={"captured": bad, "client_ts": 0.5})
+    assert not shows_after(frame, 10.0, 0.75)
+    frame = Frame(b"", 1, 1, 9.0, meta={"client_ts": bad})
+    assert not shows_after(frame, 10.0, 0.75)
+
+
+@pytest.mark.parametrize("point", [{"x": 10**400, "y": 1}, {"x": 1, "y": -10**400}])
+def test_unrepresentable_request_pointer_is_not_retained(session, point):
+    from unittest.mock import AsyncMock
+
+    session.start = AsyncMock()
+    session.request_pointer = {"x": 12.0, "y": 34.0}
+    asyncio.run(session.receive(json.dumps({"type": "input.text.append", "data": {"text": "click", "pointer": point}})))
+    assert session.request_pointer is None
+    session.start.assert_awaited_once_with("click", user=True)
+
+
+def test_capture_timestamp_comparison_preserves_integer_precision(session):
+    jpeg = encode_jpeg(Image.new("RGB", (32, 32)))
+    session.media(HEADER.pack(1, float(2**53), 1) + jpeg)
+    meta = {"seq": 1, "captured": 2**53 + 1}
+    asyncio.run(session.receive(json.dumps({"type": "media.frame.meta", "data": meta})))
+    assert "captured" not in session.ring.newest().meta

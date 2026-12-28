@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-import math
 import threading
 from collections import deque
-from typing import Any
 
-from ..types import Frame
+from ..types import Frame, finite_wire_number
 
 
 # How long _settle waits for a frame's metadata (and its `captured`) after the JPEG.
@@ -140,7 +138,7 @@ class FrameRing:
             nonlocal grace
             if f is not self._frames[-1] or f.seq <= seq or not shows_after(f, t, client_t):
                 return False
-            if client_t is None or _finite_time(f.meta.get("captured")) is not None or f.meta.get("meta_received"):
+            if client_t is None or finite_wire_number(f.meta.get("captured")) is not None or f.meta.get("meta_received"):
                 return True
             if self._saw_meta:
                 return False
@@ -203,21 +201,15 @@ class FrameRing:
                 h.cancel()
 
 
-def _finite_time(value: Any) -> float | None:
-    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
-        return float(value)
-    return None
-
-
 def shows_after(f: Frame, t: float, client_t: float | None) -> bool:
     if client_t is not None:
-        captured = _finite_time(f.meta.get("captured"))
+        captured = finite_wire_number(f.meta.get("captured"))
         if captured is not None:
             return captured > client_t
         # `captured` is always <= the frame envelope `client_ts`: a strictly
         # earlier envelope cannot show input posted at `client_t`, even before
         # metadata arrives (public #2082). Strict `<` preserves coarse-clock ties.
-        client_ts = _finite_time(f.meta.get("client_ts"))
+        client_ts = finite_wire_number(f.meta.get("client_ts"))
         if client_ts is not None and client_ts < client_t:
             return False
     return f.t > t

@@ -2,7 +2,6 @@
 
 import asyncio
 import base64
-import math
 import os
 import re
 import uuid
@@ -17,6 +16,7 @@ from ..act.executor import Executor, ExecResult
 from ..brain import circles, sent_images
 from ..brain.loop import NO_ACKNOWLEDGEMENT, STOPPED_BEFORE_SEND, Brain
 from ..clock import ActionTiming
+from ..types import finite_wire_number
 from ..commands import (
     COORD_VERBS,
     ELEMENT_REF_VERBS,
@@ -883,7 +883,7 @@ class WireSink(Executor):
             return ExecResult(cmd, error=NO_ACKNOWLEDGEMENT)
         if reply["ok"] is False:
             return ExecResult(cmd, error=reply.get("error") or "refused by the app")
-        client_t = finite_clock(reply.get("at"))
+        client_t = finite_wire_number(reply.get("at"))
         if cmd.verb in MUTATING:
             acked = s.clock.now()
             s.acted.append((acked, cmd.verb, cmd.raw))
@@ -1034,27 +1034,16 @@ def posted_nothing(error, cmd, session):
     return held_back(error, session, None) or bool(covered(error, cmd, session) or recoverable(error, session.mode))
 
 
-def finite_clock(value):
-    """Optional wire timing metadata, never an acknowledgement requirement."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    try:
-        value = float(value)
-    except OverflowError:
-        return None
-    return value if math.isfinite(value) else None
-
-
 def client_to_session(at, frame):
     """A client-clock time on the session clock, offset by the newest frame
     (its client timestamp vs when it reached the brain; on loopback the
     upload time, a few ms, is the error). None without both."""
-    client_ts = finite_clock(frame.meta.get("client_ts")) if frame is not None else None
-    at = finite_clock(at)
-    received_t = finite_clock(frame.t) if frame is not None else None
+    client_ts = finite_wire_number(frame.meta.get("client_ts")) if frame is not None else None
+    at = finite_wire_number(at)
+    received_t = finite_wire_number(frame.t) if frame is not None else None
     if at is None or client_ts is None or received_t is None:
         return None
-    return finite_clock(at + (received_t - client_ts))
+    return finite_wire_number(at + (received_t - client_ts))
 
 
 class SessionBrain(Brain):
