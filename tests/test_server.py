@@ -200,6 +200,59 @@ def test_consent_confirmation_and_revocation(monkeypatch):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("platform,line", [("macos", DELETE), ("windows", "press shift+forwarddelete")])
+def test_revoking_drive_aborts_pending_planner_confirmation_and_late_approval(monkeypatch, platform, line):
+    """Actual planner/gate/wire, but only a synthetic response and frame.
+
+    The existing direct-act revocation test does not cover a user task's
+    terminal outcome, late confirmation approval, or a later consent regrant.
+    """
+    from test_instant import NoNetwork
+
+    as_brain_host(monkeypatch, platform)
+    net = NoNetwork(monkeypatch)
+    planner = FakeProvider(script=f'{line}\nclick 2 3\ndone "fixture complete"\n')
+    # Select a normal model spec with a purely synthetic implementation. Do
+    # not relax the scripted-model policy or any actual consent/gate check.
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def run():
+        async with client("drive", drive_consent=True, platform=platform, capabilities=["task.outcome"]) as (ws, s):
+            assert s.owner and s.consent and s.mode == "drive"
+            task = await s.start("Review the fixture document", provider="openai-compatible:fixture", user=True)
+            task_id = task["task_id"]
+            q = await until(ws, "confirm.request")  # asserts no earlier computer.commands
+            confirm_id = q["confirm_id"]
+            job = s.job
+            assert s.current == task_id and s.expects_reply(confirm_id, "confirm.request")
+            fence = s.answered_seq
+
+            await send(ws, "client.state", drive_consent=False)
+            outcome = await until(ws, "task.updated", task_id=task_id, state="stopped", outcome="stopped")
+            assert outcome["origin"] == "user"
+            await send(ws, "bad")  # wire barrier: the revocation handler has returned
+            await until(ws, "error")
+            assert s.mode == "dry-run" and not s.consent and s.current is None
+            assert job.cancelled() and not s.pending and not s.acted
+            with pytest.raises(ValueError, match="explicit app consent"):
+                await s.call("set_mode", mode="drive")
+
+            # A late approval from the old dialog cannot send anything or
+            # advance the frame fence, even after an explicit consent regrant.
+            await send(ws, "confirm.reply", confirm_id=confirm_id, approved=True)
+            await send(ws, "client.state", drive_consent=True)
+            await send(ws, "confirm.reply", confirm_id=confirm_id, approved=True)
+            await send(ws, "bad")
+            await until(ws, "error")  # still asserts no computer.commands
+            assert s.consent and s.mode == "dry-run"
+            assert s.answered_seq == fence and s.current is None and s.job is job
+            assert not s.pending and not s.acted and len(planner.calls) == 1
+            assert (await s.call("task_status", id=task_id))["outcome"] == "stopped"
+
+    asyncio.run(run())
+    assert net.calls == []
+
+
 def test_drive_consent_omitted_from_planner_hints():
     async def run():
         async with client() as (ws, s):
