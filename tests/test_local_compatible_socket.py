@@ -103,3 +103,53 @@ def test_local_compatible_stream_uses_selected_endpoint_and_not_environment_prox
                 await _http.aclose_all()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("separator", ["\u0085", "\u2028", "\u2029"])
+@pytest.mark.parametrize("eol", ["\n", "\r\n", "\r"])
+def test_utf8_separators_are_model_content_not_sse_line_endings(separator, eol):
+    from freefall.providers.base import Message
+    from freefall.providers.openai_compatible import OpenAICompatibleProvider
+
+    async def run():
+        deltas = ["before|", f"x{separator}y", "|after"]
+        requests = []
+
+        async def serve(reader, writer):
+            try:
+                head = await reader.readuntil(b"\r\n\r\n")
+                length = next(
+                    int(line.split(b":", 1)[1])
+                    for line in head.lower().split(b"\r\n")
+                    if line.startswith(b"content-length:")
+                )
+                requests.append(json.loads(await reader.readexactly(length)))
+                events = [
+                    json.dumps({"choices": [{"delta": {"content": delta}}]}, ensure_ascii=False)
+                    for delta in deltas
+                ] + ["[DONE]"]
+                body = "".join(f"data: {event}{eol}{eol}" for event in events).encode("utf-8")
+                writer.write(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+                    + f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode("ascii")
+                )
+                for value in body:
+                    writer.write(bytes([value]))
+                    await writer.drain()
+                    await asyncio.sleep(0)
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+        async with await asyncio.start_server(serve, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            provider = OpenAICompatibleProvider("fixture", None, f"http://127.0.0.1:{port}/v1")
+            try:
+                async with asyncio.timeout(10):
+                    got = [text async for text in provider.stream([Message("user", "synthetic")])]
+                assert len(requests) == 1 and requests[0]["model"] == "fixture"
+                assert got == deltas
+            finally:
+                await _http.aclose_all()
+
+    asyncio.run(run())

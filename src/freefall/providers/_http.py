@@ -167,6 +167,32 @@ def finish_later(resp: httpx.Response, rest: AsyncIterator[Any]) -> None:
 DONE = object()  # the `data: [DONE]` line: the server sends no more events
 
 
+async def _sse_lines(chunks: AsyncIterator[bytes]) -> AsyncIterator[str]:
+    """SSE is UTF-8 with only CR, LF and CRLF as line endings.
+
+    httpx.aiter_lines follows str.splitlines, which also splits on valid
+    Unicode characters inside JSON strings (e.g. U+2028). Split the bytes
+    before decoding, with at most one pending line and a CRLF boundary flag.
+    """
+    pending = bytearray()
+    trailing_cr = False
+    async for chunk in chunks:
+        if not chunk:
+            continue
+        if trailing_cr and chunk.startswith(b"\n"):
+            chunk = chunk[1:]
+        trailing_cr = chunk.endswith(b"\r")
+        for part in chunk.splitlines(keepends=True):
+            if part.endswith((b"\r", b"\n")):
+                pending.extend(part.rstrip(b"\r\n"))
+                yield pending.decode("utf-8", "replace")
+                pending.clear()
+            else:
+                pending.extend(part)
+    if pending:
+        yield pending.decode("utf-8", "replace")
+
+
 async def _sse_data(resp: httpx.Response, lines: AsyncIterator[str]) -> AsyncIterator[Any]:
     """Mark event boundaries with None, including a missing final blank line;
     DONE after `data: [DONE]`."""
@@ -232,7 +258,7 @@ async def sse_json(
                 status=resp.status_code,
                 retry_after=parse_retry_after(resp.headers.get("retry-after")),
             )
-        lines = resp.aiter_lines()
+        lines = _sse_lines(resp.aiter_bytes())
         pending: list[str] = []
         async for data in _sse_data(resp, lines):
             if data is DONE:

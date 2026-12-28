@@ -59,3 +59,33 @@ def test_single_line_events_without_blank_separators(monkeypatch):
 def test_bad_line_does_not_hide_next_complete_object(monkeypatch):
     body = 'data: not-json\ndata: {"choices": [{"delta": {"content": "ok"}}]}\n\n'
     assert collect(monkeypatch, body) == ["ok"]
+
+
+@pytest.mark.parametrize(
+    "body,expected",
+    [
+        ("first\r\n\r\nsecond\rthird\nfourth", ["first", "", "second", "third", "fourth"]),
+        ("x\u0085y\u2028z\u2029w\r\n\r", ["x\u0085y\u2028z\u2029w", ""]),
+        ("\r\n", [""]),
+        ("", []),
+    ],
+)
+def test_sse_lines_at_every_byte_boundary(body, expected):
+    # TCP may coalesce writes. Pin every split (including inside the UTF-8
+    # character and CRLF) directly, as well as single-byte chunks.
+    raw = body.encode("utf-8")
+
+    async def check(parts):
+        async def chunks():
+            for part in parts:
+                yield part
+                yield b""
+
+        assert [line async for line in _http._sse_lines(chunks())] == expected
+
+    async def run():
+        for i in range(len(raw) + 1):
+            await check([raw[:i], raw[i:]])
+        await check([bytes([value]) for value in raw])
+
+    asyncio.run(run())
