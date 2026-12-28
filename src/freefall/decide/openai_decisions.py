@@ -7,7 +7,7 @@ import httpx
 
 from ..providers._http import client
 from ..providers.openai_responses import image_part
-from .base import MalformedDecision
+from .base import MalformedDecision, reject_redirect
 from .structured import answers, decision_json, levels, validate
 
 
@@ -49,7 +49,9 @@ class OpenAIDecisions:
             json=body,
             headers={"Authorization": f"Bearer {key}"},
             timeout=httpx.Timeout(30.0, connect=10.0),
+            follow_redirects=False,
         )
+        reject_redirect(response.status_code)
         response.raise_for_status()
         # A 200 with a body that is not an answers object is the backend
         # answering with nothing usable, not the backend being unreachable:

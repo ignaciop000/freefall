@@ -41,6 +41,16 @@ class MalformedDecision(ValueError):
     message never carries the reply body or the URL."""
 
 
+def reject_redirect(status: int) -> None:
+    """A redirection response is not a decision, even if its body looks valid.
+
+    Do not treat it as a transport failure that could fall to offline scoring,
+    and do not reveal its untrusted Location or body in the error.
+    """
+    if 300 <= status < 400:
+        raise MalformedDecision(f"Decider answered HTTP {status}; redirect refused")
+
+
 @dataclass
 class Question:
     name: str

@@ -19,7 +19,7 @@ is sent or read, and errors never echo the reply body or the URL.
 from time import perf_counter
 
 from ..providers._http import client
-from .base import MalformedDecision
+from .base import MalformedDecision, reject_redirect
 from .jev import systemone_answers, systemone_questions
 from .structured import decision_json, validate
 
@@ -46,7 +46,10 @@ class NemotronDecider:
             "state": {"text": text, "context": state or {}},
             "questions": systemone_questions(questions),
         }
-        response = await client(self.base_url).post(f"{self.base_url}/systemone", json=body, timeout=10)
+        response = await client(self.base_url).post(
+            f"{self.base_url}/systemone", json=body, timeout=10, follow_redirects=False
+        )
+        reject_redirect(response.status_code)
         if response.status_code >= 400:
             raise MalformedDecision(f"Nemotron server answered HTTP {response.status_code}")
         try:

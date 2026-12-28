@@ -37,7 +37,7 @@ import httpx
 
 from ..providers._http import client
 from ..providers.base import ProviderError, parse_retry_after
-from .base import MalformedDecision
+from .base import MalformedDecision, reject_redirect
 from .structured import answers, decision_json, levels, validate
 
 MODEL = "gemini-decision-2"
@@ -167,7 +167,9 @@ class GeminiDecider:
             json=body,
             headers={"x-goog-api-key": key},
             timeout=httpx.Timeout(30.0, connect=10.0),
+            follow_redirects=False,
         )
+        reject_redirect(response.status_code)
         if response.status_code in (408, 429) or response.status_code >= 500:
             # Busy, rate limited or down: a failed decider, not an answer.
             raise ProviderError(

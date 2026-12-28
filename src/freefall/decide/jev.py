@@ -14,7 +14,7 @@ from uuid import uuid4
 import httpx
 
 from ..providers._http import client
-from .base import MalformedDecision
+from .base import MalformedDecision, reject_redirect
 from .structured import answers, decision_json, levels, validate
 
 DECIDE_TIMEOUT = httpx.Timeout(30.0)  # as before, for every phase of the call
@@ -96,8 +96,9 @@ class JevDecider:
         # The pooled client of this base URL, so each decision after the
         # first (or after the session's warm-up) skips a new TLS setup.
         response = await client(self.base_url).post(
-            f"{self.base_url}/{path}", json=body, headers=headers, timeout=DECIDE_TIMEOUT
+            f"{self.base_url}/{path}", json=body, headers=headers, timeout=DECIDE_TIMEOUT, follow_redirects=False
         )
+        reject_redirect(response.status_code)
         response.raise_for_status()
         try:
             reply = decision_json(response.content)
