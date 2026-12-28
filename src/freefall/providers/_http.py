@@ -243,11 +243,19 @@ async def sse_json(
     the last one yielded, and the caller may stop there (the rest of the body
     is read in the background, finish_later)."""
     c = client(base_url or _origin(url))
-    resp = await c.send(c.build_request("POST", url, headers=headers, json=payload), stream=True)
+    # A redirect may send a frame/key to an endpoint the user did not select.
+    resp = await c.send(c.build_request("POST", url, headers=headers, json=payload), stream=True, follow_redirects=False)
     handed_off = False
     try:
         if timing:
             timing.mark_headers()
+        if 300 <= resp.status_code < 400:
+            # A redirect body is not a successful model reply, even if it
+            # contains valid SSE. Do not parse or echo the body/Location.
+            raise ProviderError(
+                f"HTTP {resp.status_code} from {httpx.URL(url).host}: redirect refused; check the configured model server URL",
+                status=resp.status_code,
+            )
         if resp.status_code >= 400:
             body = await resp.aread()
             text = f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(body)}"

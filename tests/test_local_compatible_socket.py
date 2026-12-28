@@ -165,3 +165,71 @@ def test_utf8_separators_are_model_content_not_sse_line_endings(separator, eol):
                 await _http.aclose_all()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("status", [302, 307, 308])
+@pytest.mark.parametrize("stream_body", [False, True])
+def test_redirect_response_never_runs_body_or_forwards_frame(status, stream_body):
+    """Both endpoints are synthetic loopback listeners, never a real model."""
+    from freefall.providers.openai_compatible import OpenAICompatibleProvider
+
+    async def run():
+        selected, redirected = [], []
+        token = "synthetic-not-a-secret"
+        image = BytesIO()
+        Image.new("RGB", (1280, 831), (47, 83, 121)).save(image, "JPEG")
+        jpeg = image.getvalue()
+        marker = "synthetic-redirect-location"
+        event = {"choices": [{"delta": {"content": 'done "redirect body"\n'}}]}
+        response = (f"data: {json.dumps(event)}\n\ndata: [DONE]\n\n").encode() if stream_body else b""
+
+        async def destination(reader, writer):
+            redirected.append(await reader.readuntil(b"\r\n\r\n"))
+            writer.write(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+
+        async with await asyncio.start_server(destination, "127.0.0.1", 0) as other:
+            other_port = other.sockets[0].getsockname()[1]
+
+            async def serve(reader, writer):
+                try:
+                    head = await reader.readuntil(b"\r\n\r\n")
+                    length = next(
+                        int(line.split(b":", 1)[1])
+                        for line in head.lower().split(b"\r\n")
+                        if line.startswith(b"content-length:")
+                    )
+                    selected.append((head, await reader.readexactly(length)))
+                    writer.write(
+                        f"HTTP/1.1 {status} Redirect\r\n"
+                        f"Location: http://127.0.0.1:{other_port}/{marker}\r\n"
+                        "Content-Type: text/event-stream\r\n"
+                        f"Content-Length: {len(response)}\r\nConnection: close\r\n\r\n".encode("ascii")
+                        + response
+                    )
+                    await writer.drain()
+                finally:
+                    writer.close()
+                    await writer.wait_closed()
+
+            async with await asyncio.start_server(serve, "127.0.0.1", 0) as model:
+                port = model.sockets[0].getsockname()[1]
+                brain, _, backend, _ = make("", verify_done=False)
+                brain.provider = OpenAICompatibleProvider("fixture", token, f"http://127.0.0.1:{port}/v1")
+                brain.ring.push(Frame(jpeg, 1280, 831, brain.clock.now(), display=DISPLAY))
+                try:
+                    result = await asyncio.wait_for(brain.run("Read the fixture title"), timeout=10)
+                    assert len(selected) == 1 and not redirected
+                    head, body = selected[0]
+                    assert b"POST /v1/chat/completions HTTP/1.1" in head
+                    assert f"Bearer {token}".encode() in head
+                    assert b"data:image/jpeg;base64" in body
+                    assert result.status == "error" and result.commands == 0 and not backend.posted
+                    assert f"HTTP {status}" in result.error and "redirect" in result.error.lower()
+                    assert marker not in result.error and token not in result.error
+                finally:
+                    await _http.aclose_all()
+
+    asyncio.run(run())
