@@ -108,7 +108,10 @@ fn front_title() -> Option<String> {
 const UI_FLAG: &str = "--ui";
 
 fn main_ui(mut a: Args) -> i32 {
-    let (ui, task) = match Ui::stdio(front_title) {
+    // Even a recorded --fake run must not ask the real desktop for its
+    // foreground title. It uses fake backends and a no-op title reader.
+    let front: fn() -> Option<String> = if a.fake { || None } else { front_title };
+    let (ui, task) = match Ui::stdio(front) {
         Ok(started) => started,
         Err(e) => {
             eprintln!("{e}");

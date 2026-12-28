@@ -353,8 +353,12 @@ impl Ui {
     /// Between two brain messages: hand the window's answers to the session
     /// and show what is new.
     pub fn sync<T: Transport>(&self, c: &mut Client<T>, event: Option<&BrainEvent>) -> Result<(), String> {
-        if let (Some(record), Some(title)) = (&self.record, (self.front)()) {
-            record.window(&title);
+        // A tuple pattern evaluates both expressions, including the OS
+        // title query, even when no record is enabled. Only read for a record.
+        if let Some(record) = &self.record {
+            if let Some(title) = (self.front)() {
+                record.window(&title);
+            }
         }
         self.sync_replies(c)?;
         c.expire_questions()?;
@@ -455,6 +459,49 @@ mod tests {
         for none in ["done", "done \"\"", "press return", "say \"done it\""] {
             assert_eq!(done_text(none), None, "{none}");
         }
+    }
+
+    #[test]
+    fn unrecorded_ui_does_not_read_the_foreground_window() {
+        let (_send, receive) = channel();
+        let ui = Ui::recorded(Box::new(std::io::sink()), receive, None, Vec::new(), || {
+            panic!("an unrecorded task must not read the foreground window")
+        });
+        let (transport, _brain) = crate::transport::mem_pair();
+        let mut client = Client::new(
+            crate::session::ClientConfig::new("test"),
+            transport,
+            crate::fakes::backends(None).0,
+        );
+        ui.sync(&mut client, None).unwrap();
+    }
+
+    #[test]
+    fn recorded_ui_keeps_the_supplied_synthetic_title() {
+        let dir = std::env::temp_dir().join(format!("freefall-ui-title-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let at = "2026-12-28 12:00:00";
+        let record = Record::start(&dir, at, "fixture task").unwrap();
+        let (_send, receive) = channel();
+        let ui = Ui::recorded(Box::new(std::io::sink()), receive, Some(record), Vec::new(), || {
+            Some("fixture window".into())
+        });
+        let (transport, _brain) = crate::transport::mem_pair();
+        let mut client = Client::new(
+            crate::session::ClientConfig::new("test"),
+            transport,
+            crate::fakes::backends(None).0,
+        );
+        ui.sync(&mut client, None).unwrap();
+        drop(ui);
+        let lines = std::fs::read_to_string(dir.join("2026-12-28_12-00-00.jsonl")).unwrap();
+        let events: Vec<Value> = lines.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert!(
+            events
+                .iter()
+                .any(|e| e["ev"] == "window" && e["title"] == "fixture window")
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
