@@ -21,7 +21,19 @@ from test_brain import DISPLAY, make
 
 
 @pytest.mark.parametrize("vendor", ["openai-compatible", "lmstudio"])
-def test_local_compatible_stream_uses_selected_endpoint_and_not_environment_proxy(monkeypatch, vendor):
+@pytest.mark.parametrize(
+    "suffix,request_target",
+    [
+        ("", "/v1/chat/completions"),
+        ("?tenant=fixture", "/v1/chat/completions?tenant=fixture"),
+        ("/#section", "/v1/chat/completions"),
+        ("/?tenant=a%2Fb&prefix=fixture/#section", "/v1/chat/completions?tenant=a%2Fb&prefix=fixture/"),
+        ("/?prefix=fixture/", "/v1/chat/completions?prefix=fixture/"),
+    ],
+)
+def test_local_compatible_stream_uses_selected_endpoint_and_not_environment_proxy(
+    monkeypatch, vendor, suffix, request_target
+):
     async def run():
         calls, proxy_calls = [], []
         image = BytesIO()
@@ -76,10 +88,10 @@ def test_local_compatible_stream_uses_selected_endpoint_and_not_environment_prox
                 monkeypatch.setenv(name, "synthetic-not-a-secret")
             monkeypatch.delenv("FREEFALL_OPENAI_COMPATIBLE_BASE_URL", raising=False)
             monkeypatch.delenv("FREEFALL_LMSTUDIO_BASE_URL", raising=False)
-            cfg = Config(base_urls={vendor: f"http://127.0.0.1:{port}/v1"})
+            cfg = Config(base_urls={vendor: f"http://127.0.0.1:{port}/v1{suffix}"})
             brain, _, backend, _ = make("", verify_done=False)
             brain.provider = get_provider(f"{vendor}:fixture-vision", cfg)
-            assert brain.provider.base_url == f"http://127.0.0.1:{port}/v1"
+            assert brain.provider.base_url == cfg.base_url(vendor)
             brain.ring.push(Frame(jpeg, 1280, 831, brain.clock.now(), display=DISPLAY))
             try:
                 result = await asyncio.wait_for(brain.run("Read the fixture title"), timeout=10)
@@ -88,7 +100,7 @@ def test_local_compatible_stream_uses_selected_endpoint_and_not_environment_prox
                 assert not backend.posted
                 assert len(calls) == 1 and not proxy_calls
                 request_line, headers, body = calls[0]
-                assert request_line == "POST /v1/chat/completions HTTP/1.1"
+                assert request_line == f"POST {request_target} HTTP/1.1"
                 assert headers["host"] == f"127.0.0.1:{port}"
                 assert headers.get("authorization") in (None, "Bearer synthetic-not-a-secret")
                 assert body["model"] == "fixture-vision" and body["stream"] is True

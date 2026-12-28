@@ -74,3 +74,28 @@ def test_local_servers_sends_bearer_auth_when_ollama_api_key_is_set(monkeypatch)
     assert seen_headers[11434] == f"Bearer {token}"
     assert seen_headers[1234] is None and seen_headers[8000] is None
     assert status_with_key["ollama"] == f"reachable at {cfg.base_url('ollama')} (1 models)"
+
+
+def test_local_servers_appends_models_to_path_before_query_and_fragment(monkeypatch):
+    for vendor in ("ollama", "lmstudio", "vllm"):
+        monkeypatch.delenv(f"FREEFALL_{vendor.upper()}_BASE_URL", raising=False)
+    config = Config(
+        base_urls={
+            "ollama": "http://127.0.0.1:11434/v1/?tenant=fixture/",
+            "lmstudio": "http://127.0.0.1:1234/v1/#section",
+            "vllm": "http://127.0.0.1:8000/v1/?tenant=a%2Fb#section",
+        }
+    )
+    seen = {}
+
+    def handler(request):
+        seen[request.url.port] = (request.url.path, request.url.query)
+        return httpx.Response(200, json={"data": [{"id": "fixture"}]})
+
+    status = dict(asyncio.run(_local_servers(config, transport=httpx.MockTransport(handler))))
+    assert all(message.startswith("reachable") for message in status.values())
+    assert seen == {
+        11434: ("/v1/models", b"tenant=fixture/"),
+        1234: ("/v1/models", b""),
+        8000: ("/v1/models", b"tenant=a%2Fb"),
+    }

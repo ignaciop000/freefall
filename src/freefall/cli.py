@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import TextIO
 
 from . import __version__, app_status
-from .config import Config, ConfigError, load_config, split_spec
+from .config import Config, ConfigError, load_config, provider_endpoint, split_spec
 from .platforms import THIS_COMPUTER
 
 DEFAULT_PING_MODELS = {
@@ -392,7 +392,7 @@ async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
             key = cfg.api_key(vendor)
             headers = {"authorization": f"Bearer {key}"} if key else None
             try:
-                r = await c.get(f"{url}/models", headers=headers)
+                r = await c.get(provider_endpoint(url, "models"), headers=headers)
                 out.append((vendor, _local_server_status(r, url, ollama_model=model)))
             except Exception:
                 out.append((vendor, f"not running ({url})"))

@@ -20,7 +20,7 @@ import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 # vendor -> env var names tried in order
 DEFAULT_KEY_ENVS: dict[str, list[str]] = {
@@ -174,6 +174,12 @@ def check_base_url(vendor: str, url: str) -> None:
             f"base URL for {vendor!r} uses cleartext http:// to {host!r}, which would send keys and screenshots "
             "unencrypted; use https://, an SSH tunnel to a local port, or set FREEFALL_ALLOW_CLEARTEXT_BASE_URL=1"
         )
+
+
+def provider_endpoint(base_url: str, path: str) -> str:
+    """Append a fixed API path to a validated base URL, before its query/fragment."""
+    parts = urlsplit(base_url)
+    return urlunsplit(parts._replace(path=parts.path.rstrip("/") + "/" + path.lstrip("/")))
 
 
 # Turn limits when the user has not set max_turns. Drive tasks often need
@@ -333,7 +339,11 @@ class Config:
         stricter check of their own (whisper-local: loopback only, in
         audio/stt.loopback_url)."""
         env = os.environ.get(f"FREEFALL_{vendor.upper().replace('-', '_')}_BASE_URL")
-        return (env or self.base_urls.get(vendor) or "").rstrip("/")
+        url = env or self.base_urls.get(vendor) or ""
+        # Strip path slashes only: a configured query or fragment may itself
+        # end with a slash. Preserve those verbatim for endpoint construction.
+        end = min(url.index(mark) if mark in url else len(url) for mark in "?#")
+        return url[:end].rstrip("/") + url[end:]
 
     def ollama_think(self, model: str) -> bool:
         """True when config keeps Ollama thinking on for `model`."""
