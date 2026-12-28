@@ -167,6 +167,39 @@ def test_each_missing_piece_fails(change, needle):
     assert any(needle in p for p in found), found
 
 
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("=-*PATH", "[INSTALLFOLDER]bin"),
+        ("=-*PATH", "[INSTALLFOLDER]bin;[SystemFolder]"),
+        ("=-PATH", "[~];[INSTALLFOLDER]bin"),
+        ("=*PATH", "[~];[INSTALLFOLDER]bin"),
+        ("+-*PATH", "[~];[INSTALLFOLDER]bin"),
+        ("!-*PATH", "[~];[INSTALLFOLDER]bin"),
+        ("==*-PATH", "[~];[INSTALLFOLDER]bin"),
+        ("=-*PATH", "[~];[INSTALLFOLDER]binary"),
+        ("=-*PATH", "[~];[INSTALLFOLDER]bin;[SystemFolder]"),
+    ],
+)
+def test_path_row_must_append_only_freefall_and_remove_on_uninstall(name, value):
+    t = good()
+    t["Environment"][0].update(Name=name, Value=value)
+    assert any("Environment table" in p for p in check_msi.problems(t))
+
+
+def test_safe_path_row_does_not_mask_a_second_unsafe_row():
+    t = good()
+    t["Environment"].append({"Environment": "BadPath", "Name": "=-*PATH", "Value": "replacement"})
+    assert any("Environment table" in p for p in check_msi.problems(t))
+
+
+def test_path_check_accepts_equivalent_flags_and_non_path_variables():
+    t = good()
+    t["Environment"][0]["Name"] = "*-=Path"
+    t["Environment"].append({"Environment": "Other", "Name": "=-*OTHER", "Value": "replacement"})
+    assert check_msi.problems(t) == []
+
+
 @pytest.mark.parametrize("sequence", ["1401", "1500", "1600", "6700", "-1", "", "not-an-integer"])
 def test_upgrade_must_remove_previous_version_inside_rollback_transaction(sequence):
     t = good()

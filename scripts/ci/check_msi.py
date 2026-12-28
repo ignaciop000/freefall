@@ -14,7 +14,8 @@ what the sources say. It fails unless the package has:
   - the launchers, the client, the brain's python.exe and LICENSE.txt, at
     their paths under the install folder;
   - the Start menu entry "Freefall" running freefall.cmd;
-  - bin\\ added to PATH;
+  - bin\\ appended to machine PATH without overwriting existing entries,
+    and removed when uninstalled;
   - the setup pages (license, progress, a last page naming the folder);
   - the upgrade code of earlier releases and an Upgrade table that identifies
     previous products for removal;
@@ -220,11 +221,17 @@ def problems(tables: dict[str, Table]) -> list[str]:
         if not entry:
             out.append("Shortcut table: no Start menu entry Freefall running freefall.cmd")
 
-    if not any(
-        re.fullmatch(r"[=+!*-]*PATH", e.get("Name", ""), re.IGNORECASE) and "[INSTALLFOLDER]bin" in e.get("Value", "")
-        for e in tables.get("Environment", [])
-    ):
-        out.append("Environment table: bin\\ is not added to PATH")
+    # Match the authored per-machine append, not just a substring. A PATH
+    # value without [~] replaces existing entries; missing '*' or '-' writes
+    # the user environment or leaves the entry behind on uninstall. Validate
+    # every PATH row so a correct append cannot mask an unsafe second row.
+    path_rows = []
+    for row in tables.get("Environment", []):
+        match = re.fullmatch(r"([=+!*-]*)PATH", row.get("Name", ""), re.IGNORECASE)
+        if match:
+            path_rows.append((sorted(match[1]), row.get("Value", "")))
+    if path_rows != [(sorted("=-*"), "[~];[INSTALLFOLDER]bin")]:
+        out.append("Environment table: bin\\ is not safely appended to machine PATH and removed on uninstall")
 
     dialogs = {d["Dialog"] for d in tables.get("Dialog", [])}
     shown = {a["Action"] for a in tables.get("InstallUISequence", [])}
