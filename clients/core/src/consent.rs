@@ -96,12 +96,33 @@ impl Gate {
         output: &mut dyn FnMut(String),
         idle: &mut dyn FnMut(),
     ) -> Result<(), String> {
+        self.check_with_freshness(recipients, output, idle, false)
+    }
+
+    /// An unresolved screen recipient is not a reusable recipient identity.
+    /// Ask on every run and do not persist a yes for it.
+    pub fn check_fresh(
+        &mut self,
+        recipients: &[String],
+        output: &mut dyn FnMut(String),
+        idle: &mut dyn FnMut(),
+    ) -> Result<(), String> {
+        self.check_with_freshness(recipients, output, idle, true)
+    }
+
+    fn check_with_freshness(
+        &mut self,
+        recipients: &[String],
+        output: &mut dyn FnMut(String),
+        idle: &mut dyn FnMut(),
+        fresh: bool,
+    ) -> Result<(), String> {
         let before = self.accepted();
         let new: Vec<&String> = recipients
             .iter()
             .filter(|r| !before.as_ref().is_some_and(|a| a.contains(*r)))
             .collect();
-        if before.is_some() && new.is_empty() {
+        if !fresh && before.is_some() && new.is_empty() {
             output("consent: accepted on an earlier run for these recipients".into());
             output_sharing(&self.sharing, output);
             return Ok(());
@@ -114,7 +135,9 @@ impl Gate {
         if self.yes {
             output(format!("consent: accepted with --yes for {whom}"));
         } else {
-            let changed = if before.is_some() {
+            let changed = if fresh {
+                " The screen recipient is unresolved; this approval applies to this run only.".to_string()
+            } else if before.is_some() {
                 let names: Vec<&str> = new.iter().map(|s| s.as_str()).collect();
                 format!(
                     " The recipients changed since you last accepted: {} is new.",
@@ -144,9 +167,11 @@ impl Gate {
             }
             output(format!("consent: accepted for {whom}"));
         }
-        let mut accepted = before.unwrap_or_default();
-        accepted.extend(recipients.iter().cloned());
-        self.remember(accepted)?;
+        if !fresh {
+            let mut accepted = before.unwrap_or_default();
+            accepted.extend(recipients.iter().cloned());
+            self.remember(accepted)?;
+        }
         output_sharing(&self.sharing, output);
         Ok(())
     }
@@ -280,6 +305,32 @@ mod tests {
             answers.pop().flatten()
         });
         (Gate::new(Some(path.to_path_buf()), yes, ask), asked)
+    }
+
+    #[test]
+    fn explicit_yes_for_unverified_screen_is_never_persisted() {
+        let d = dir("unverified-yes");
+        let path = d.join(FILE);
+        let (mut g, asked) = gate(&path, true, &[]);
+        let mut out = Vec::new();
+        g.check_fresh(
+            &names(&["screen recipient not verified"]),
+            &mut |l| out.push(l),
+            &mut || {},
+        )
+        .unwrap();
+        assert!(asked.borrow().is_empty());
+        assert!(out[0].contains("accepted with --yes"));
+        assert!(!path.exists());
+        // A later ordinary interactive request still needs its own answer.
+        let (mut next, asked) = gate(&path, false, &[Some("n")]);
+        assert!(
+            next.check_fresh(&names(&["screen recipient not verified"]), &mut |_| {}, &mut || {})
+                .is_err()
+        );
+        assert_eq!(asked.borrow().len(), 1);
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]

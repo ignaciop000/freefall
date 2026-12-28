@@ -383,7 +383,11 @@ pub fn run_with_ui(
         // Keep reading the socket while the user reads the question: the
         // brain's keepalive closed a session left unread for about 40 s
         // (public #2555). Nothing read here is acted on before the yes.
-        gate.check(&recipients, &mut output, &mut || c.keep_alive(KEEP_ALIVE_READ))?;
+        if disclosure::unverified_screen(&created, &disclosure::env_base_url) {
+            gate.check_fresh(&recipients, &mut output, &mut || c.keep_alive(KEEP_ALIVE_READ))?;
+        } else {
+            gate.check(&recipients, &mut output, &mut || c.keep_alive(KEEP_ALIVE_READ))?;
+        }
     }
     let sent = c.capture_once()?;
     for line in log_lines("capture", c.log.drain(..)) {
@@ -822,8 +826,11 @@ mod tests {
         assert!(got.frames >= 1, "{out:?}");
         assert!(out.contains(&"consent: accepted for Anthropic".to_string()), "{out:?}");
 
-        // The same recipients on the next run: no question.
-        let (url, brain) = stub_brain(anthropic_brain());
+        // The same named (hosted) recipients on the next run: no question,
+        // even when the new brain explicitly reports that screen is nonlocal.
+        let mut same = anthropic_brain();
+        same["screen_local"] = false.into();
+        let (url, brain) = stub_brain(same);
         let (hooks, asked) = real_hooks(&path, &[]);
         run_with_output("test", &args(&url), fakes::backends(None).0, hooks, |_| {}).unwrap();
         assert!(brain.join().unwrap().frames >= 1);
@@ -838,6 +845,59 @@ mod tests {
         assert_eq!(err, "no screen sent: you did not accept");
         assert_eq!(brain.join().unwrap().frames, 0);
         assert!(asked.borrow()[0].contains("OpenAI is new"), "{:?}", asked.borrow());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn brain_reported_nonlocal_screen_needs_fresh_consent_before_capture() {
+        check_screen_consent("ollama:fixture", "screen-local-contradiction");
+    }
+
+    #[test]
+    fn unnamed_compatible_server_needs_fresh_consent_before_capture() {
+        check_screen_consent("openai-compatible:fixture", "unnamed-compatible");
+    }
+
+    fn check_screen_consent(provider: &str, test_name: &str) {
+        let path = consent_file(test_name);
+        let args = |url: &str| parse_args(&s(&["--brain", url, "--text", "hi", "--seconds", "5"])).unwrap();
+        let mut local = anthropic_brain();
+        local["provider"] = provider.into();
+        local["screen_local"] = true.into();
+        let (url, brain) = stub_brain(local.clone());
+        let (hooks, _) = real_hooks(&path, &[Some("y")]);
+        run_with_output("test", &args(&url), fakes::backends(None).0, hooks, |_| {}).unwrap();
+        assert!(brain.join().unwrap().frames >= 1);
+        let remembered = std::fs::read(&path).unwrap();
+
+        // Same model names, but this brain explicitly cannot promise a local
+        // screen. The already accepted empty recipient set is not sufficient.
+        local["screen_local"] = false.into();
+        let (url, brain) = stub_brain(local.clone());
+        let (hooks, asked) = real_hooks(&path, &[Some("n")]);
+        let mut out = Vec::new();
+        let refused = run_with_output("test", &args(&url), fakes::backends(None).0, hooks, |l| out.push(l));
+        let got = brain.join().unwrap();
+        assert_eq!(got.frames, 0, "nonlocal screen sent without fresh consent: {out:?}");
+        assert_eq!(refused.unwrap_err(), "no screen sent: you did not accept");
+        assert_eq!(got.kinds, [crate::protocol::ev::SESSION_CREATE]);
+        assert!(asked.borrow()[0].contains("screen recipient not verified"));
+        assert!(out.iter().all(|l| !l.starts_with("hosted services: none")));
+        assert_eq!(std::fs::read(&path).unwrap(), remembered);
+
+        // Even a yes in this unresolved run must not authorize a later run
+        // whose unnamed destination could have changed.
+        let (url, brain) = stub_brain(local.clone());
+        let (hooks, _) = real_hooks(&path, &[Some("y")]);
+        run_with_output("test", &args(&url), fakes::backends(None).0, hooks, |_| {}).unwrap();
+        assert!(brain.join().unwrap().frames >= 1);
+        assert_eq!(std::fs::read(&path).unwrap(), remembered);
+
+        let (url, brain) = stub_brain(local);
+        let (hooks, asked) = real_hooks(&path, &[Some("n")]);
+        assert!(run_with_output("test", &args(&url), fakes::backends(None).0, hooks, |_| {}).is_err());
+        assert_eq!(brain.join().unwrap().frames, 0);
+        assert_eq!(asked.borrow().len(), 1);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

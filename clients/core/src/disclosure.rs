@@ -146,6 +146,21 @@ pub fn env_base_url(vendor: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty())
 }
 
+pub const UNVERIFIED_SCREEN: &str = "screen recipient not verified";
+
+/// When the brain says its screen routes may leave it but we cannot name a
+/// remote planner or safety check, do not infer that the screen stays local.
+/// The generic configured-server label is also not a verified destination.
+pub fn unverified_screen(created: &SessionCreated, base_url: &dyn Fn(&str) -> Option<String>) -> bool {
+    created.screen_local == Some(false)
+        && [created.provider.as_deref(), created.decider.as_deref()]
+            .into_iter()
+            .all(|spec| {
+                spec.and_then(|s| recipient(s, base_url))
+                    .is_none_or(|name| name == "the OpenAI-compatible server set in the brain's config")
+            })
+}
+
 /// Who receives what: each hosted service with the brain's jobs that send
 /// to it, in the order planner, safety check, speech-to-text.
 fn recipients_with_jobs(
@@ -177,6 +192,9 @@ fn recipients_with_jobs(
             Some((_, js)) => js.push(job),
             None => to.push((name, vec![job])),
         }
+    }
+    if unverified_screen(created, base_url) {
+        to.push((UNVERIFIED_SCREEN.into(), vec!["screen and app text"]));
     }
     to
 }
@@ -222,6 +240,7 @@ mod tests {
             decider: Some(decider.into()),
             stt: Some(stt.into()),
             voice_local: Some(voice_local),
+            screen_local: None,
             owner_proof: None,
         }
     }
@@ -299,6 +318,38 @@ mod tests {
             assert_eq!(recipient(local, &none), None, "{local}");
         }
         assert_eq!(recipient("someco:model", &none).as_deref(), Some("someco"));
+    }
+
+    #[test]
+    fn brain_nonlocal_screen_is_not_hidden_by_local_guesses_or_hosted_voice() {
+        let mut c = created("ollama:fixture", "local", "openai:voice", false);
+        c.screen_local = Some(false);
+        assert!(unverified_screen(&c, &none));
+        assert_eq!(recipients(&c, &none), ["OpenAI", UNVERIFIED_SCREEN]);
+        assert!(line(&c, &none).contains("screen recipient not verified"));
+        c.provider = Some("openai-compatible:fixture".into());
+        assert!(unverified_screen(&c, &none));
+        c.provider = Some("ollama:fixture".into());
+        let known = |_: &str| Some("http://fixture.lan:1234".into());
+        assert!(!unverified_screen(&c, &known));
+        c.screen_local = Some(true);
+        assert!(!unverified_screen(&c, &none));
+        c.screen_local = None;
+        assert!(!unverified_screen(&c, &none)); // old protocol retains prior behavior
+    }
+
+    #[test]
+    fn session_created_reads_optional_brain_screen_disclosure() {
+        let old: SessionCreated = serde_json::from_value(serde_json::json!({
+            "session":"s", "brain":"freefall"
+        }))
+        .unwrap();
+        assert_eq!(old.screen_local, None);
+        let current: SessionCreated = serde_json::from_value(serde_json::json!({
+            "session":"s", "brain":"freefall", "screen_local":false
+        }))
+        .unwrap();
+        assert_eq!(current.screen_local, Some(false));
     }
 
     #[test]

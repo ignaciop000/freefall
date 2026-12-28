@@ -151,6 +151,13 @@ of all its tabs and where they are, also the ones cut off on the screen. In anot
 first screenshot of the task again, and back from a page, or from a window inside it, the last one of that. A task that goes back and forth between the same
 screens is told so, then stopped with what it found (`brain/circles.py`).
 
+When the brain reports its screen routes may leave the computer but the client cannot name a
+remote screen recipient, the consent prompt says the screen recipient is not verified. An
+interactive yes (or an explicit `--yes` for a terminal run) applies only to that run; it
+is never saved as a reusable answer for an unnamed destination. Check the brain's configured
+model and screen destinations before accepting. This is a conservative warning, not proof
+of every configured route.
+
 An orange drop flies to where each step lands. It only draws. Clicks pass through it, screenshots
 leave it out, and it goes a moment after the task ends.
 
