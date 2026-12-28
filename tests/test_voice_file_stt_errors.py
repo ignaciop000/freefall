@@ -194,3 +194,20 @@ def test_a_later_utterance_that_works_still_runs_the_task(tmp_path, monkeypatch,
     out = capsys.readouterr().out
     assert code == 0, out
     assert "task: Open a new tab." in out and "speech-to-text failed" not in out
+
+
+def test_redirect_transcript_can_never_start_a_cli_voice_file_task(tmp_path, monkeypatch, capsys):
+    requests = []
+    text = "Open a new tab."
+
+    def handler(req):
+        requests.append(str(req.url))
+        return httpx.Response(307, headers={"location": "https://redirect.invalid/private"}, json={"text": text})
+
+    with mocked(handler):
+        code = run(tmp_path, monkeypatch, SPEECH, final_only=True)
+    out = capsys.readouterr().out
+    assert code == 3, out
+    assert "HTTP 307" in out and "speech-to-text failed" in out
+    assert "task:" not in out and text not in out and "redirect.invalid" not in out
+    assert len(requests) == 1

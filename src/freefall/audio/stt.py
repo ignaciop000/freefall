@@ -85,6 +85,13 @@ def pcm_to_wav(pcm: bytes, rate: int) -> bytes:
 KEYLESS_VENDORS = {"openai-compatible"}
 
 
+def _reject_redirect(resp: httpx.Response) -> None:
+    # A redirect is not a transcript, even if its body resembles one. Do
+    # not report the destination/body (they may contain credentials or speech).
+    if 300 <= resp.status_code < 400:
+        raise RuntimeError(f"STT HTTP {resp.status_code}: redirect not followed")
+
+
 class OpenAITranscription:
     def __init__(self, model: str, api_key: str | None, base_url: str, vendor: str = "openai", language: str = ""):
         self.model = model
@@ -118,8 +125,10 @@ class OpenAITranscription:
             data=data,
             files={"file": ("audio.wav", pcm_to_wav(pcm, rate), "audio/wav")},
             timeout=httpx.Timeout(30.0),
+            follow_redirects=False,
         )
         self.last_ms = (time.perf_counter() - t0) * 1000
+        _reject_redirect(resp)
         if resp.status_code >= 400:
             raise RuntimeError(f"STT HTTP {resp.status_code}: {_safe_error_text(resp.content, 200)}")
         return (resp.json().get("text") or "").strip()
@@ -168,8 +177,10 @@ class GeminiTranscription:
             headers={"x-goog-api-key": self._key, "content-type": "application/json"},
             json=payload,
             timeout=httpx.Timeout(30.0),
+            follow_redirects=False,
         )
         self.last_ms = (time.perf_counter() - t0) * 1000
+        _reject_redirect(resp)
         if resp.status_code >= 400:
             raise RuntimeError(f"STT HTTP {resp.status_code}: {_safe_error_text(resp.content, 200)}")
         # Candidates are alternative transcripts. Only parts within one answer belong together.
@@ -383,8 +394,10 @@ class DeepSeekTranscription:
             headers={"authorization": f"Bearer {self._key}"},
             files={"file": ("audio.wav", pcm_to_wav(pcm, rate), "audio/wav")},
             timeout=httpx.Timeout(30.0),
+            follow_redirects=False,
         )
         self.last_ms = (time.perf_counter() - t0) * 1000
+        _reject_redirect(resp)
         if resp.status_code >= 400:
             raise RuntimeError(f"STT HTTP {resp.status_code}: {_safe_error_text(resp.content, 200)}")
         return (resp.json().get("text") or "").strip()

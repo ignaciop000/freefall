@@ -99,3 +99,43 @@ def test_error_after_transcription_does_not_blame_speech(session, text, action, 
         asyncio.run(session.listen(SPEECH))
         attempt.assert_awaited_once()
     session.emit.assert_awaited_once_with("error", code="audio", message=message)
+
+
+@pytest.mark.parametrize("vendor", ["openai-compatible", "gemini", "deepseek"])
+@pytest.mark.parametrize("status", [302, 307, 308])
+@pytest.mark.parametrize("follow", [False, True])
+def test_non_success_speech_response_never_starts_task(session, monkeypatch, vendor, status, follow):
+    session.start = AsyncMock()
+    session.cfg.stt = vendor + ":fixture"
+    selected = "https://speech.invalid/v1"
+    transcript = "open synthetic fixture"
+    destination = "https://redirect.invalid/private"
+    requests = []
+    body = {"text": transcript, "candidates": [{"content": {"parts": [{"text": transcript}]}}]}
+
+    def respond(req):
+        requests.append(str(req.url))
+        if str(req.url) == destination:
+            return httpx.Response(200, json=body)
+        return httpx.Response(status, headers={"location": destination}, json=body)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond), follow_redirects=follow) as http:
+            monkeypatch.setattr(stt, "client", lambda _: http)
+            monkeypatch.setattr(local_speech, "downloaded", lambda **_: None)
+            if vendor == "gemini":
+                rec = stt.GeminiTranscription("fixture", "synthetic-key", selected)
+            elif vendor == "deepseek":
+                rec = stt.DeepSeekTranscription("synthetic-key", selected)
+            else:
+                rec = stt.OpenAITranscription("fixture", "synthetic-key", selected, vendor)
+            monkeypatch.setattr(session, "speech", lambda: rec)
+            await session.listen(SPEECH)
+            session.start.assert_not_awaited()
+            assert len(requests) == 1 and requests[0].startswith(selected)
+            session.emit.assert_awaited_once()
+            message = session.emit.await_args.kwargs["message"]
+            assert f"HTTP {status}" in message and transcript not in message
+            assert destination not in session.last_error and transcript not in session.last_error
+
+    asyncio.run(run())
