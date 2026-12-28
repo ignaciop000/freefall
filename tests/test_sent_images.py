@@ -67,3 +67,56 @@ def test_nothing_is_written_unasked_or_when_it_cannot_be(monkeypatch, tmp_path):
     (tmp_path / "file").write_text("x")
     monkeypatch.setenv(sent_images.ENV, str(tmp_path / "file"))
     assert len(run()) == 2, "the task goes on"
+
+
+@pytest.mark.parametrize("separator", ["\r", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"])
+@pytest.mark.parametrize("kind", ["quoted", "remembered", "console-looking"])
+def test_reply_record_does_not_split_payload_before_redaction(monkeypatch, tmp_path, separator, kind):
+    from freefall import typed_text
+
+    monkeypatch.setenv(sent_images.ENV, str(tmp_path))
+    monkeypatch.setattr(sent_images, "_number", 1)
+    value = f"fixture-alpha{separator}fixture-omega"
+    if kind == "quoted":
+        reply = f'type "{value}"'
+    elif kind == "remembered":
+        typed_text.remember(value, "password")
+        reply = f'note "used {value}"'
+    else:
+        reply = f'type "echo {value}"'
+    sent_images.keep_reply(reply)
+    kept = (tmp_path / "001_reply.txt").read_text("utf-8")
+    assert "fixture-alpha" not in kept and "fixture-omega" not in kept
+    assert kept == "[redacted: non-LF line separator]\n"
+
+
+def test_reply_record_preserves_normal_lf_and_crlf_commands(monkeypatch, tmp_path):
+    monkeypatch.setenv(sent_images.ENV, str(tmp_path))
+    monkeypatch.setattr(sent_images, "_number", 1)
+    reply = 'type "systemctl status fixture"\r\ntype "sample text"\nsay "done"'
+    sent_images.keep_reply(reply)
+    kept = (tmp_path / "001_reply.txt").read_text("utf-8")
+    assert kept == 'type "systemctl status fixture"\ntype [typed 11 chars: text]\nsay "done"\n'
+
+
+@pytest.mark.parametrize("value", ["\u2028fixture-alpha", "fixture-omega\u2029", "fixture-tail\r"])
+def test_reply_record_masks_before_trimming_outer_whitespace(monkeypatch, tmp_path, value):
+    from freefall import typed_text
+
+    monkeypatch.setenv(sent_images.ENV, str(tmp_path))
+    monkeypatch.setattr(sent_images, "_number", 1)
+    typed_text.remember(value, "password")
+    sent_images.keep_reply(value)
+    kept = (tmp_path / "001_reply.txt").read_text("utf-8")
+    assert "fixture-" not in kept
+
+
+def test_guide_planner_record_redacts_unusual_separator_payload(monkeypatch, tmp_path):
+    monkeypatch.setenv(sent_images.ENV, str(tmp_path))
+    brain, _ = guide_brain(['type "fixture-alpha\u2028fixture-omega"\n', 'say "fixture complete"\n'])
+    asyncio.run(brain.run("Explain the fixture fields"))
+    replies = sorted(tmp_path.glob("*_reply.txt"))
+    assert replies
+    kept = "\n".join(path.read_text("utf-8") for path in replies)
+    assert "[redacted: non-LF line separator]" in kept
+    assert "fixture-alpha" not in kept and "fixture-omega" not in kept

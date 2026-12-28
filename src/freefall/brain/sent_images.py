@@ -133,6 +133,28 @@ def keep_sent(prompt: str, context: str) -> None:
         pass  # as in keep
 
 
+# The planner uses LF as its command separator. Do not let str.splitlines()
+# fragment a payload or remembered value before redaction. Withhold unusual
+# non-LF separators conservatively, including in known-console-looking lines.
+_NON_LF_BREAKS = frozenset("\r\v\f\x1c\x1d\x1e\x85\u2028\u2029")
+
+
+def _masked_reply(text: str) -> str:
+    lines = text.split("\n")
+    kept = []
+    for i, line in enumerate(lines):
+        crlf = i < len(lines) - 1 and line.endswith("\r")
+        content = line[:-1] if crlf else line
+        if any(c in _NON_LF_BREAKS for c in content):
+            kept.append("[redacted: non-LF line separator]")
+        else:
+            # Keep the CR until after masking so remembered values still
+            # match; only then normalize ordinary CRLF for the record.
+            safe = masked(line)
+            kept.append(safe.removesuffix("\r") if crlf else safe)
+    return "\n".join(kept).strip()
+
+
 def keep_reply(text: str, began: float | None = None) -> None:
     """What the planner answered, line by line, for `NNN_reply.txt`; `began`
     is the time.time() of its first line."""
@@ -140,7 +162,7 @@ def keep_reply(text: str, began: float | None = None) -> None:
     if not folder or not text.strip():
         return
     try:
-        _add(folder, f"{_number:03}_reply.txt", "\n".join(masked(line) for line in text.strip().splitlines()))
+        _add(folder, f"{_number:03}_reply.txt", _masked_reply(text))
         keep_event(f"{_number:03}", "replied: ", began)
     except OSError:
         pass  # as in keep
