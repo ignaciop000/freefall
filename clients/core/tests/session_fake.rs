@@ -1934,6 +1934,82 @@ fn pointer_lines_on_an_expired_frame_fail_closed() {
 }
 
 #[test]
+fn an_unverified_brain_cannot_act_or_ask_before_session_created() {
+    let (transport, peer) = mem_pair();
+    let (backends, h) = fakes::backends(None);
+    let mut cfg = ClientConfig::new("freefall-windows/0.3");
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = true;
+    cfg.only_sensitive = true;
+    cfg.confirm = ConfirmPolicy::Approve;
+    let mut c = Client::new(cfg, transport, backends);
+    let mut brain = Brain(peer);
+
+    // No frame mapping is needed for a key shortcut. Drive consent alone is
+    // not permission to act before the session/recipient is even established.
+    brain.say(
+        "computer.commands",
+        json!({"cmds":[{"cmd_id":"early", "line":"press f1", "mode":"drive"}]}),
+    );
+    brain.say("ax.query", json!({"query_id":"early-query", "focus":true}));
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id":"early-ask", "summary":"fixture", "countdown_s":10}),
+    );
+    brain.say("computer.label.updated", json!({"label":"premature label"}));
+    brain.say("say", json!({"text":"premature reply"}));
+    brain.say("error", json!({"code":"fixture", "message":"startup diagnostic"}));
+    brain.say("session.created", json!({"session":"s_1", "brain":"fixture"}));
+
+    assert_eq!(c.start(T).unwrap().session, "s_1");
+    brain.expect("session.create");
+    assert!(h.posted.borrow().is_empty(), "no input before session.created");
+    assert!(h.ax_reads.borrow().is_empty() && h.acted.borrow().is_empty());
+    assert_eq!(*h.grabs.borrow(), 0);
+    assert!(c.results.is_empty() && c.question().is_none());
+    assert!(c.labels.is_empty() && c.said.is_empty());
+    assert!(
+        brain.idle(),
+        "no command result, AX reply, or confirmation before handshake"
+    );
+    // Preserve the existing non-acting startup diagnostic behavior.
+    assert!(c.log.iter().any(|s| s.contains("startup diagnostic")));
+
+    // Normal session handling still works after the handshake.
+    let reply = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id":"after", "line":"press f2", "mode":"drive"}]),
+    );
+    assert_eq!(reply[0]["ok"], true);
+    let posted = h.posted.borrow();
+    assert_eq!(posted.len(), 2);
+    assert_eq!(posted[0].1.to_string(), "key_down f2");
+    assert_eq!(posted[1].1.to_string(), "key_up f2");
+}
+
+#[test]
+fn unverified_start_preserves_malformed_message_and_close_errors() {
+    let (transport, mut brain) = mem_pair();
+    brain.send_text("not json".into()).unwrap();
+    let mut c = Client::new(ClientConfig::new("test"), transport, fakes::backends(None).0);
+    assert!(c.start(T).is_err());
+    assert!(c.stopped(), "malformed pre-session JSON is still fatal");
+
+    let (transport, mut brain) = mem_pair();
+    let close = std::thread::spawn(move || {
+        assert!(matches!(
+            brain.recv(Duration::from_secs(1)).unwrap(),
+            Some(Incoming::Text(_))
+        ));
+    });
+    let mut c = Client::new(ClientConfig::new("test"), transport, fakes::backends(None).0);
+    assert_eq!(c.start(Duration::from_secs(1)).unwrap_err(), "brain closed the session");
+    assert!(c.stopped());
+    close.join().unwrap();
+}
+
+#[test]
 fn a_fatal_brain_message_releases_input_before_the_client_is_dropped() {
     for broken in ["disconnect", "malformed"] {
         let (mut c, mut brain, h) = drive_session();

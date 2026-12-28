@@ -730,6 +730,13 @@ mod tests {
     /// A WebSocket brain on a free loopback port that answers
     /// `session.created` with `created` and ends any task at once.
     fn stub_brain(created: serde_json::Value) -> (String, std::thread::JoinHandle<Received>) {
+        stub_brain_with_early(created, Vec::new())
+    }
+
+    fn stub_brain_with_early(
+        created: serde_json::Value,
+        early: Vec<(&'static str, serde_json::Value)>,
+    ) -> (String, std::thread::JoinHandle<Received>) {
         use crate::protocol::{encode, ev};
         use tungstenite::Message;
 
@@ -750,7 +757,19 @@ mod tests {
                         let v: serde_json::Value = serde_json::from_str(&text).unwrap();
                         let kind = v["type"].as_str().unwrap_or_default().to_string();
                         let reply = match kind.as_str() {
-                            ev::SESSION_CREATE => Some(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &created)),
+                            ev::SESSION_CREATE => {
+                                for (i, (kind, data)) in early.iter().enumerate() {
+                                    ws.send(Message::text(encode(kind, Some("s_1"), 0.0, i as u64 + 1, data)))
+                                        .unwrap();
+                                }
+                                Some(encode(
+                                    ev::SESSION_CREATED,
+                                    Some("s_1"),
+                                    0.0,
+                                    early.len() as u64 + 1,
+                                    &created,
+                                ))
+                            }
                             ev::INPUT_TEXT_APPEND => {
                                 let task = serde_json::json!({"task_id": 1, "state": "done", "title": "t"});
                                 Some(encode(ev::TASK_UPDATED, Some("s_1"), 1.0, 2, &task))
@@ -826,6 +845,52 @@ mod tests {
             "{out:?}"
         );
         assert!(asked.borrow().is_empty(), "nothing to consent to");
+    }
+
+    #[test]
+    fn denying_screen_consent_cannot_be_preceded_by_unverified_brain_input() {
+        use crate::protocol::ev;
+        use serde_json::json;
+        let (url, brain) = stub_brain_with_early(
+            anthropic_brain(),
+            vec![
+                (
+                    ev::COMMANDS,
+                    json!({"cmds":[{"cmd_id":"early", "line":"press f1", "mode":"background"}]}),
+                ),
+                (ev::AX_QUERY, json!({"query_id":"early-query"})),
+                (
+                    ev::CONFIRM_REQUEST,
+                    json!({"confirm_id":"early-ask", "summary":"fixture", "countdown_s":10}),
+                ),
+            ],
+        );
+        let a = parse_args(&s(&[
+            "--brain",
+            &url,
+            "--mode",
+            "background",
+            "--private",
+            "Fixture",
+            "--text",
+            "fixture",
+        ]))
+        .unwrap();
+        let path = consent_file("early-unverified");
+        let (hooks, asked) = real_hooks(&path, &[Some("n")]);
+        let (backends, h) = fakes::backends(Some(FAKE_TARGET));
+        let err = run_with_output("freefall-windows/0.3", &a, backends, hooks, |_| {}).unwrap_err();
+        let got = brain.join().unwrap();
+        assert_eq!(err, "no screen sent: you did not accept");
+        assert_eq!(got.frames, 0);
+        assert!(
+            h.posted.borrow().is_empty(),
+            "the early keyless command must never post input"
+        );
+        assert!(h.ax_reads.borrow().is_empty());
+        assert_eq!(got.kinds, [ev::SESSION_CREATE], "no pre-session replies or task text");
+        assert_eq!(asked.borrow().len(), 1);
+        assert!(!path.exists());
     }
 
     #[test]

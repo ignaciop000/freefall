@@ -584,6 +584,14 @@ impl<T: Transport> Client<T> {
             Some(Incoming::Text(t)) => t,
         };
         let event = BrainEvent::parse(&text)?;
+        // start() pumps this path for a brain without an owner token. The
+        // handshake must finish before any command, query or confirmation
+        // can act, just as in the owner-proof path. Drop, do not queue, such
+        // messages (the caller may still refuse screen consent). Preserve
+        // the existing non-acting startup diagnostics and parse/close errors.
+        if self.session.is_none() && !matches!(&event, BrainEvent::SessionCreated(_) | BrainEvent::Error(_)) {
+            return Ok(None);
+        }
         self.handle(&event)?;
         Ok(Some(event))
     }
