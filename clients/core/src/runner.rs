@@ -282,6 +282,9 @@ pub fn run_with_ui(
     mut output: impl FnMut(String),
     ui: Option<&Ui>,
 ) -> Result<(), String> {
+    if ui.is_some_and(Ui::stop_before_task) {
+        return Ok(());
+    }
     // Don't submit a task the client would abandon at once.
     if a.text.is_some() && a.seconds == 0 {
         return Err(TASK_TIMEOUT.into());
@@ -306,6 +309,9 @@ pub fn run_with_ui(
         cfg.only_sensitive = true;
         cfg.earlier = ui.map(|ui| ui.earlier.clone()).unwrap_or_default();
         output("drive: accepted".into());
+    }
+    if ui.is_some_and(Ui::stop_before_task) {
+        return Ok(());
     }
     cfg.hide_password_managers = !a.show_password_managers;
     if let Some(name) = &a.private {
@@ -375,6 +381,9 @@ pub fn run_with_ui(
     if let Some(env) = created.missing_key_env.as_deref() {
         output(missing_key_fix(env, c.cfg.platform.as_deref()));
     }
+    if ui.is_some_and(Ui::stop_before_task) {
+        return Ok(());
+    }
     // Real runs: the user accepts the recipients before the first frame.
     if let Some(gate) = &mut hooks.consent {
         // A brain on another machine receives the screen itself.
@@ -389,6 +398,11 @@ pub fn run_with_ui(
             gate.check(&recipients, &mut output, &mut || c.keep_alive(KEEP_ALIVE_READ))?;
         }
     }
+    // Consent may be cached; in that case no question drained the bar's
+    // input. Do not start a capture once the bar has asked to stop.
+    if ui.is_some_and(Ui::stop_before_task) {
+        return Ok(());
+    }
     let sent = c.capture_once()?;
     for line in log_lines("capture", c.log.drain(..)) {
         output(line);
@@ -397,6 +411,11 @@ pub fn run_with_ui(
         // A refused first capture (Private-mode plan or guard) used to leave
         // no trace: the run exited 0 with nothing on screen (#793).
         output("first capture sent no frame".into());
+    }
+    // A capture may take a while. Do not submit the request if Stop arrived
+    // before it finished (a frame already sent cannot be recalled).
+    if ui.is_some_and(Ui::stop_before_task) {
+        return Ok(());
     }
     c.send_text(text)?;
     let start = Instant::now();
@@ -503,6 +522,14 @@ fn wait_for_task<T: Transport>(
         c.poll_user()?;
         if c.stopped() {
             return Ok(());
+        }
+        // A queued Stop must win against the next acting brain event,
+        // including one arriving during the OS user-event poll above.
+        if let Some(ui) = ui {
+            ui.sync_replies(c)?;
+            if c.stopped() {
+                return Ok(());
+            }
         }
         let event = c.pump(remaining.min(Duration::from_millis(100)))?;
         if let Some(ui) = ui {
@@ -845,6 +872,75 @@ mod tests {
         assert_eq!(err, "no screen sent: you did not accept");
         assert_eq!(brain.join().unwrap().frames, 0);
         assert!(asked.borrow()[0].contains("OpenAI is new"), "{:?}", asked.borrow());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn bar_stop_before_first_capture_never_submits_a_task() {
+        use crate::protocol::ev;
+        use crate::ui::Reply;
+        use std::sync::mpsc::channel;
+
+        let args = |url: &str| parse_args(&s(&["--brain", url, "--text", "fixture", "--seconds", "5"])).unwrap();
+        let path = consent_file("stop-before-capture");
+
+        // A previous run accepted these recipients. The new bar run must
+        // still respect Stop, even when no consent prompt will be shown.
+        let (url, brain) = stub_brain(anthropic_brain());
+        let (hooks, _) = real_hooks(&path, &[Some("y")]);
+        run_with_output(
+            "freefall-windows/0.3",
+            &args(&url),
+            fakes::backends(None).0,
+            hooks,
+            |_| {},
+        )
+        .unwrap();
+        assert!(brain.join().unwrap().frames > 0);
+
+        for (at, disconnect) in [
+            ("session ", false),
+            ("session ", true),
+            ("consent: accepted on an earlier run", false),
+            ("consent: accepted on an earlier run", true),
+        ] {
+            let (url, brain) = stub_brain(anthropic_brain());
+            let (hooks, asked) = real_hooks(&path, &[]);
+            let (tx, rx) = channel();
+            let mut tx = Some(tx);
+            let ui = Ui::new(Box::new(std::io::sink()), rx);
+            let (backends, h) = fakes::backends(None);
+            let mut stopped = false;
+            run_with_ui(
+                "freefall-windows/0.3",
+                &args(&url),
+                backends,
+                hooks,
+                |line| {
+                    if line.starts_with(at) && !stopped {
+                        if disconnect {
+                            drop(tx.take());
+                        } else {
+                            tx.as_ref().unwrap().send(Reply::Stop).unwrap();
+                        }
+                        stopped = true;
+                    }
+                },
+                Some(&ui),
+            )
+            .unwrap();
+
+            assert!(stopped && ui.stopped(), "bar's Stop is observed");
+            let got = brain.join().unwrap();
+            assert_eq!(
+                got.frames, 0,
+                "Stop/EOF before first capture must send no frame: {at}, disconnect={disconnect}"
+            );
+            assert_eq!(got.kinds, [ev::SESSION_CREATE], "no task was submitted");
+            assert_eq!(*h.grabs.borrow(), 0);
+            assert!(h.posted.borrow().is_empty());
+            assert!(asked.borrow().is_empty(), "cached consent needs no new question");
+        }
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
@@ -1256,6 +1352,74 @@ mod tests {
         check(&["stopped"], 2, Err("task stopped".into()), 1);
         check(&["active"], 1, Err(TASK_TIMEOUT.into()), 1);
         check(&["active", "done"], 2, Ok(()), 2);
+    }
+
+    #[test]
+    fn bar_stop_already_queued_wins_against_the_next_acting_batch() {
+        use crate::protocol::{encode, ev};
+        use crate::transport::mem_pair;
+        use crate::ui::Reply;
+        use serde_json::json;
+
+        for during_poll in [false, true] {
+            let (transport, mut brain) = mem_pair();
+            let (backends, h) = fakes::backends(Some(FAKE_TARGET));
+            let mut cfg = ClientConfig::new("freefall-windows/0.3");
+            cfg.mode = Mode::Background;
+            cfg.scope = CaptureScope::Private {
+                display: 1,
+                binding: FAKE_TARGET,
+                name: "Fixture".into(),
+            };
+            let mut c = Client::new(cfg, transport, backends);
+            brain
+                .send_text(encode(
+                    ev::SESSION_CREATED,
+                    Some("s_1"),
+                    0.0,
+                    1,
+                    &json!({"session":"s_1", "brain":"test"}),
+                ))
+                .unwrap();
+            c.start(Duration::from_secs(1)).unwrap();
+            c.capture_once().unwrap();
+            c.send_text("fixture").unwrap();
+            brain
+                .send_text(encode(
+                    ev::COMMANDS,
+                    Some("s_1"),
+                    1.0,
+                    2,
+                    &json!({"cmds":[{"cmd_id":"c_1","line":"click 10 10","mode":"background","frame_seq":1}]}),
+                ))
+                .unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let ui = Ui::new(Box::new(std::io::sink()), rx);
+            let _keep_sender = tx.clone();
+            // Also cover Stop arriving during the OS user-event poll, before the
+            // next brain event is read.
+            if during_poll {
+                let mut send = Some(tx);
+                c.set_user_monitor(Box::new(move || {
+                    if let Some(tx) = send.take() {
+                        tx.send(Reply::Stop).unwrap();
+                    }
+                    Vec::new()
+                }));
+            } else {
+                tx.send(Reply::Stop).unwrap();
+            }
+            let start = Instant::now();
+            assert_eq!(
+                wait_for_task(&mut c, Duration::from_secs(1), || start.elapsed(), Some(&ui)),
+                Ok(())
+            );
+            assert!(ui.stopped() && c.stopped());
+            assert!(
+                h.posted.borrow().is_empty(),
+                "Stop was queued before the acting batch was pumped (during_poll={during_poll})"
+            );
+        }
     }
 
     #[test]

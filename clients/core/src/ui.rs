@@ -198,6 +198,27 @@ impl Ui {
         self.stopped.get()
     }
 
+    /// Before a task is submitted there is no outstanding step question.
+    /// Drain replies here so Stop (or the bar closing) wins even when screen
+    /// and Drive consent were already granted. Unsolicited answers cannot
+    /// authorize a question that has not been shown.
+    pub fn stop_before_task(&self) -> bool {
+        if self.stopped() {
+            return true;
+        }
+        loop {
+            match self.replies.try_recv() {
+                Ok(Reply::Answer { .. }) => {}
+                Ok(Reply::Stop) | Err(TryRecvError::Disconnected) => {
+                    self.stopped.set(true);
+                    self.note(json!({"ev": "stop", "text": "the user pressed Stop, or the bar is gone"}));
+                    return true;
+                }
+                Err(TryRecvError::Empty) => return false,
+            }
+        }
+    }
+
     /// The folder for the screenshots of a task that leaves a record.
     pub fn images(&self) -> Option<&std::path::Path> {
         self.record.as_ref().map(Record::images)
@@ -307,12 +328,9 @@ impl Ui {
         answer
     }
 
-    /// Between two brain messages: hand the window's answers to the session
-    /// and show what is new.
-    pub fn sync<T: Transport>(&self, c: &mut Client<T>, event: Option<&BrainEvent>) -> Result<(), String> {
-        if let (Some(record), Some(title)) = (&self.record, (self.front)()) {
-            record.window(&title);
-        }
+    /// Hand pending window replies to the session before reading a brain
+    /// event that could act. Also used when displaying what the brain sent.
+    pub fn sync_replies<T: Transport>(&self, c: &mut Client<T>) -> Result<(), String> {
         loop {
             match self.replies.try_recv() {
                 Ok(Reply::Answer { id, yes }) => {
@@ -329,6 +347,16 @@ impl Ui {
                 Err(TryRecvError::Empty) => break,
             }
         }
+        Ok(())
+    }
+
+    /// Between two brain messages: hand the window's answers to the session
+    /// and show what is new.
+    pub fn sync<T: Transport>(&self, c: &mut Client<T>, event: Option<&BrainEvent>) -> Result<(), String> {
+        if let (Some(record), Some(title)) = (&self.record, (self.front)()) {
+            record.window(&title);
+        }
+        self.sync_replies(c)?;
         c.expire_questions()?;
         for label in &c.labels[self.labels.replace(c.labels.len())..] {
             self.emit(json!({"ev": "status", "text": label}));
